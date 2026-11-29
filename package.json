@@ -47,6 +47,15 @@
       "createStartMenuShortcut": true
     }
   },
+  "overrides": {
+    "steam-user": {
+      "adm-zip": "^0.6.1"
+    },
+    "protobufjs": "^7.6.6",
+    "app-builder-lib": {
+      "minimatch": "^11.0.1"
+    }
+  },
   "dependencies": {
     "electron-updater": "^6.8.11",
     "imapflow": "^2.11.0",
