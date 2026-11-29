@@ -159,7 +159,9 @@ function validSignupCredentials(input) {
 // subdomain) are accepted. Links that look like confirmations are preferred. Help and
 // support links are never returned.
 function extractConfirmationLink(text) {
-  const decoded = String(text).replace(/&amp;/g, "&").replace(/&#x3D;/gi, "=").replace(/&#61;/g, "=");
+  // Single pass: each entity is decoded once, so "&amp;#61;" stays as literal text.
+  const entities = { "&amp;": "&", "&#x3d;": "=", "&#61;": "=" };
+  const decoded = String(text).replace(/&(?:amp|#x3d|#61);/gi, (m) => entities[m.toLowerCase()]);
   const candidates = [];
   for (const match of decoded.matchAll(/https:\/\/[^\s"'<>()]+/g)) {
     const raw = match[0].replace(/[.,;:]+$/, "");

@@ -38,9 +38,9 @@ function aesDecrypt(key, box) {
 
 // 20 characters from a 32-symbol alphabet (~100 bits), shown as 4 groups of 5.
 function generateRecoveryCode() {
-  const bytes = crypto.randomBytes(20);
+  // crypto.randomInt draws uniformly from the alphabet, with no modulo bias.
   let out = "";
-  for (const b of bytes) out += RECOVERY_ALPHABET[b % RECOVERY_ALPHABET.length];
+  for (let i = 0; i < 20; i++) out += RECOVERY_ALPHABET[crypto.randomInt(RECOVERY_ALPHABET.length)];
   return out.match(/.{5}/g).join("-");
 }
 

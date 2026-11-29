@@ -9,10 +9,20 @@ const COOLDOWN_HEADER = "Competitive Cooldown Expiration";
 const NO_DATA_MARKER = /no_personal_data_stored_message|No personal game data stored/i;
 const TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
 
+// Removes whole <script>/<style> blocks. Repeats until nothing changes, so nested or
+// overlapping fragments cannot survive a single pass.
+function stripBlocks(text, tag) {
+  const pattern = new RegExp(`<${tag}\\b[\\s\\S]*?<\\/${tag}\\s*>`, "gi");
+  let previous;
+  do {
+    previous = text;
+    text = text.replace(pattern, " ");
+  } while (text !== previous);
+  return text;
+}
+
 function htmlToText(html) {
-  return String(html)
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+  return stripBlocks(stripBlocks(String(html), "script"), "style")
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
