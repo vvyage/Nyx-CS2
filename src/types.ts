@@ -84,6 +84,13 @@ export interface LoginDraft {
 }
 
 // Saved mailbox settings without the password, which stays in the vault.
+// A Steam Guard code found in the saved mailbox. receivedAt is ms since epoch.
+export interface MailGuardCode {
+  code: string;
+  receivedAt: number;
+  folder: string;
+}
+
 export interface SavedMail {
   email: string;
   host: string;
@@ -217,6 +224,7 @@ export interface SahApi {
   saveMailSettings(input: { email: string; mail: MailSettings }): Promise<{ ok: true }>;
   clearMailSettings(): Promise<{ ok: true }>;
   getGuardCode(): Promise<{ code: string | null; note: string }>;
+  getRecentGuardCodes(): Promise<{ codes: MailGuardCode[]; checkedAt: number }>;
   getAccountPassword(id: string): Promise<{ password: string }>;
   getUpdateStatus(): Promise<UpdateStatus>;
   downloadUpdate(): Promise<UpdateStatus>;

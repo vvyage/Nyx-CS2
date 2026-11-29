@@ -557,6 +557,49 @@ code {
 .add-foot > button {
   margin-left: auto;
 }
+/* Mail codes section: Steam Guard codes from the saved mailbox, newest first */
+.mail-codes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mail-codes-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+.mail-code-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.mail-code-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.mail-code {
+  min-width: 84px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+.mail-code-time {
+  flex: 1;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
 /* Square icon button, e.g. copy next to a generated value */
 button.icon-only {
   padding: 7px 9px;

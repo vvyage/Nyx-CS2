@@ -1,5 +1,5 @@
 ﻿import { useEffect, useMemo, useState } from "react";
-import type { Account, AppSettings, Cs2TabId, CooldownProgress, LoginStart, SavedMail, SignupCredentials, SignupMode, VaultStatus } from "./types";
+import type { Account, AppSettings, Cs2TabId, CooldownProgress, LoginStart, MailGuardCode, SavedMail, SignupCredentials, SignupMode, VaultStatus } from "./types";
 import { presetForEmail } from "./mailPresets";
 import { displayStatus } from "./status";
 import { VaultSetup, VaultUnlock } from "./Vault";
@@ -79,6 +79,17 @@ function MainApp() {
   );
 }
 
+// Local date and time to the second, for the mail code list.
+function formatMailTime(ms: number): string {
+  return new Date(ms).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
 function rank(status: ReturnType<typeof displayStatus>): number {
   if (status.kind === "blocked") return 0;
   if (status.kind === "unknown") return 1;
@@ -98,6 +109,10 @@ function Dashboard() {
   // Add-account card: closed by default, with a sign-in tab and a create tab.
   const [addOpen, setAddOpen] = useState(false);
   const [notifyOpen, setNotifyOpen] = useState(false);
+  // Mail codes section: Steam Guard codes from the saved mailbox, read on open and on demand.
+  const [mailCodesOpen, setMailCodesOpen] = useState(false);
+  const [mailCodes, setMailCodes] = useState<{ codes: MailGuardCode[]; checkedAt: number } | null>(null);
+  const [mailCodesBusy, setMailCodesBusy] = useState(false);
   // Notification preferences, loaded once. Null until the saved values arrive.
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [addTab, setAddTab] = useState<"login" | "create">("create");
@@ -340,6 +355,24 @@ function Dashboard() {
     setSignupMessage(null);
   }
 
+  // Reads the Steam Guard codes from the saved mailbox. Shows an error banner if the mailbox fails.
+  async function loadMailCodes() {
+    setMailCodesBusy(true);
+    try {
+      setMailCodes(await window.sah.getRecentGuardCodes());
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setMailCodesBusy(false);
+    }
+  }
+
+  function toggleMailCodes() {
+    const next = !mailCodesOpen;
+    setMailCodesOpen(next);
+    if (next && savedMail) loadMailCodes();
+  }
+
   async function copySignupValue(text: string, what: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -514,6 +547,17 @@ function Dashboard() {
         </div>
         <div className="actions">
           <UpdateButton onError={setError} />
+          {savedMail && (
+            <button
+              className={`icon-btn labelled${mailCodesOpen ? " active" : ""}`}
+              title="Steam Guard codes from the saved mailbox"
+              aria-label="Mail codes"
+              onClick={toggleMailCodes}
+            >
+              <Icon name="mail" />
+              <span>Mail codes</span>
+            </button>
+          )}
           <button
             className={`icon-btn labelled${notifyOpen ? " active" : ""}`}
             title="Notifications"
@@ -623,6 +667,53 @@ function Dashboard() {
             />
             Notify when a cooldown check fails
           </label>
+        </section>
+      )}
+
+      {mailCodesOpen && (
+        <section className="add-card mail-codes" aria-label="Mail codes">
+          <div className="mail-codes-head">
+            <span className="mail-codes-title">Steam Guard codes, last 24 hours</span>
+            <button
+              className={`icon-btn labelled${mailCodesBusy ? " spin" : ""}`}
+              title="Check the mailbox again"
+              aria-label="Check the mailbox again"
+              onClick={loadMailCodes}
+              disabled={mailCodesBusy || !savedMail}
+            >
+              <Icon name="refresh" />
+              <span>Check again</span>
+            </button>
+          </div>
+          {!savedMail ? (
+            <p className="muted small">No mailbox saved. Save one in the Add card's Create tab first.</p>
+          ) : mailCodes === null ? (
+            <p className="muted small">{mailCodesBusy ? "Reading the mailbox..." : "Not checked yet."}</p>
+          ) : mailCodes.codes.length === 0 ? (
+            <p className="muted small">
+              No Steam Guard email in the last 24 hours. Checked {formatMailTime(mailCodes.checkedAt)}.
+            </p>
+          ) : (
+            <ul className="mail-code-list">
+              {mailCodes.codes.map((item) => (
+                <li key={`${item.receivedAt}-${item.code}-${item.folder}`}>
+                  <span className="mail-code">{item.code}</span>
+                  <span className="mail-code-time" title="Time the mail server received the email">
+                    {formatMailTime(item.receivedAt)}
+                  </span>
+                  <span className="chip">{item.folder === "INBOX" ? "Inbox" : "Spam"}</span>
+                  <button
+                    className="ghost icon-only"
+                    title="Copy code"
+                    aria-label="Copy code"
+                    onClick={() => copySignupValue(item.code, "Code")}
+                  >
+                    <Icon name="copy" size={14} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       )}
 

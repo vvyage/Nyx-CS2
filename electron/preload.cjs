@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld("sah", {
   saveMailSettings: (input) => ipcRenderer.invoke("mail:save", input),
   clearMailSettings: () => ipcRenderer.invoke("mail:clear"),
   getGuardCode: () => ipcRenderer.invoke("mail:guardCode"),
+  getRecentGuardCodes: () => ipcRenderer.invoke("mail:recentCodes"),
   getAccountPassword: (id) => ipcRenderer.invoke("accounts:password", id),
   getUpdateStatus: () => ipcRenderer.invoke("update:status"),
   downloadUpdate: () => ipcRenderer.invoke("update:download"),

@@ -22,6 +22,14 @@ const { createUpdater } = require("./updater.cjs");
 // otherwise use productName ("Nyx") and miss existing accounts and vault.
 app.setPath("userData", path.join(app.getPath("appData"), "steam-account-helper"));
 
+// Only one Nyx runs at a time. The lock is scoped to userData, so it must be taken after the
+// line above. A second launch (for example from a shortcut) exits at once and brings the first
+// window forward instead of opening another one.
+if (!app.requestSingleInstanceLock()) {
+  app.exit(0);
+}
+app.on("second-instance", () => focusMainWindow());
+
 // The vault path depends on userData, which is only known once Electron is ready.
 let tokenVaultInstance = null;
 function tokenVault() {
@@ -54,13 +62,16 @@ function notify(title, body) {
   if (!Notification.isSupported()) return;
   // Without an explicit icon, Windows shows Electron's default logo in dev builds.
   const note = new Notification({ title, body, icon: iconPath });
-  note.on("click", () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-  });
+  note.on("click", focusMainWindow);
   note.show();
+}
+
+// Brings the main window forward. Used by notification clicks and by a second launch of the app.
+function focusMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
 }
 
 // Finds cooldowns that ended since the last check. The endings are tracked even when the
@@ -761,6 +772,16 @@ function registerIpc() {
     return code
       ? { code, note: "Newest Steam Guard code from the last 15 minutes. Check it is for the right sign-in." }
       : { code: null, note: "No Steam Guard email from the last 15 minutes." };
+  });
+
+  // Every Steam Guard code in the saved mailbox from the last 24 hours, newest first, with the
+  // time each email arrived. Read on demand from the mailbox; nothing is kept.
+  ipcMain.handle("mail:recentCodes", async () => {
+    if (!tokenVault().isUnlocked()) throw new Error("Unlock the vault first.");
+    const mail = tokenVault().getMailSettings();
+    if (!mail) throw new Error("No mailbox saved. Save it in the Add card's Create tab first.");
+    const codes = await signupHelper.recentGuardCodes(mail, 24 * 60 * 60 * 1000);
+    return { codes, checkedAt: Date.now() };
   });
 
   // The stored password for an account, sent only when the user asks to see it.

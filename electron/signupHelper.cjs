@@ -416,6 +416,41 @@ async function latestGuardCode(mail, windowMs) {
   return withMailbox(mail, (client) => newestAcrossFolders(client, mail, since, utils.extractSteamGuardCode));
 }
 
+// Upper bound on Steam emails read per folder for the code list, so a busy mailbox stays quick.
+const RECENT_CODE_MAX_MESSAGES = 25;
+
+// Every Steam Guard code in the mailbox received in the last `windowMs`, newest first, across
+// INBOX and the spam folder. Each entry is { code, receivedAt, folder }, where receivedAt is the
+// time the mail server recorded (ms since epoch). Nothing is stored. Throws when the mailbox
+// cannot be reached; an unreadable folder is skipped.
+async function recentGuardCodes(mail, windowMs) {
+  const since = Date.now() - windowMs;
+  return withMailbox(mail, async (client) => {
+    const found = [];
+    for (const folder of ["INBOX", utils.spamFolderFor(mail.host)]) {
+      try {
+        const lock = await client.getMailboxLock(folder);
+        try {
+          const uids = (await client.search({ from: "steampowered.com", since: new Date(since) }, { uid: true })) || [];
+          for (const uid of uids.slice(-RECENT_CODE_MAX_MESSAGES).reverse()) {
+            const message = await client.fetchOne(uid, { source: true, internalDate: true }, { uid: true });
+            if (!message || !message.source) continue;
+            const receivedAt = message.internalDate ? new Date(message.internalDate).getTime() : 0;
+            if (!receivedAt || receivedAt < since) continue;
+            const code = utils.extractSteamGuardCode(utils.mailText(message.source.toString("utf8")));
+            if (code) found.push({ code, receivedAt, folder });
+          }
+        } finally {
+          lock.release();
+        }
+      } catch {
+        // A folder that cannot be read (for example no spam folder) is skipped.
+      }
+    }
+    return found.sort((a, b) => b.receivedAt - a.receivedAt);
+  });
+}
+
 // Fills in the Steam Guard email code when Steam asks for one and a mailbox is available.
 // Returns { codeFromMail, mailNote } for the renderer. Without a mailbox, nothing happens.
 async function submitEmailCodeIfNeeded(start, mail, since) {
@@ -477,6 +512,7 @@ module.exports = {
   submitEmailCodeIfNeeded,
   waitForMailCode,
   latestGuardCode,
+  recentGuardCodes,
   STEAM_CODE_LOOKBACK_MS,
   FIELDS,
 };
