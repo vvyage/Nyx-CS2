@@ -5,11 +5,10 @@
 # Nyx - Steam Account Loader / Helper
 
 ![Total downloads](https://img.shields.io/github/downloads/vvyage/Nyx-CS2/total)
-[![Discord](https://img.shields.io/badge/Join%20the%20Discord-discord.gg%2FV2fuPN3D38-5865F2?logo=discord&logoColor=white)](https://discord.gg/V2fuPN3D38)
 ![Discord name](https://img.shields.io/badge/Discord-%40vvyage-5865F2?logo=discord&logoColor=white)
 
-Vibe coded shiish that tracks each Steam account's CS2 matchmaking cooldown and allows you to create accs easily from the program.
-Works okayishly i guess.
+Tracks each Steam account's CS2 matchmaking cooldown and allows you to create accounts from within Nyx.
+Works okayishly i guess. Made with Claude.
 Everything stays on your PC. Accounts, the encrypted vault is in `%APPDATA%\steam-account-helper\`.
 Requirements: Windows 10 or 11
 
@@ -18,7 +17,7 @@ Requirements: Windows 10 or 11
 1. Download the latest Nyx release.
 2. Run the latest [Nyx Setup](https://github.com/vvyage/Nyx/releases/)
 3. Windows SmartScreen may warn "unknown publisher" because the build is not
-   code-signed. Would cost me too much for this small project. 
+   code-signed. Would cost me too much to sign Nyx. 
    Choose **More info > Run anyway**.
 4. On first launch, create a master password. A recovery code is shown once.
    Store it somewhere safe. Without the master password or the recovery code,
