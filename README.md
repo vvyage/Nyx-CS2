@@ -8,7 +8,9 @@
 ![Discord name](https://img.shields.io/badge/Discord-%40vvyage-5865F2?logo=discord&logoColor=white)
 
 Tracks each Steam account's CS2 matchmaking cooldown and allows you to create accounts from within Nyx.
-Works okayishly i guess. Made with Claude.
+
+Works alright I guess... 
+Made with Claude.
 Everything stays on your PC. Accounts, the encrypted vault is in `%APPDATA%\steam-account-helper\`.
 Requirements: Windows 10 or 11
 
