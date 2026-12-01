@@ -13,6 +13,7 @@ Works alright I guess...
 Made with Claude.
 
 Everything stays on your PC. Accounts, the encrypted vault is in `%APPDATA%\steam-account-helper\`.
+
 Requirements: Windows 10 or 11
 
 ## Install (end users)
@@ -28,17 +29,15 @@ Requirements: Windows 10 or 11
 
 ## Using it
 
-- **Add an account:** use the Sign in tab (Steam password and Steam Guard code
-  are typed into the app and not stored), or the Create tab (see below).
-- **Check now / Refresh cooldowns:** reads each account's CS2 matchmaking page.
+- **Add an account:** use the Add Account tab to either Create an account or Sign In.
+- **Refresh cooldowns:** reads each account's CS2 matchmaking page.
   Automatic reads run every 30 minutes for accounts with a saved login.
-- **Sync from Steam:** imports accounts Steam remembers on this PC and fetches
-  names and avatars.
+  You can also manually refresh the cooldowns.
+- **Sync from Steam:** imports accounts from Steam onto Nyx. Make sure to login with the 'Remember me' box ticked so you can sign in via Nyx.
 - **Statuses:** Timestamps shows the cooldown. "Clear" means no cooldown. Anything unreadable stays "unknown".
-- **Create tab (assisted signup):** generates a username and password, opens Steam's join page, and watches your mailbox for Steam's confirmation link.
+- **Create tab:** generates a username and password, opens Steam's Create Your Account (/join) page, and watches your mailbox for Steam's confirmation link.
   - Gmail requires an app password (2-Step Verification must be on).
   - "App window" mode is the default. "Default browser" is the fallback.
-  - Mail credentials are typed each time and never stored.
 
   
 ## Build from source
@@ -64,9 +63,10 @@ encrypted vault.
 ## Notes
 
 - The user is responsible for compliance with Steam's terms.
-- A human solves any CAPTCHA.
+- User has to solve the CAPTCHA.
 - Uninstalling removes the program, not the data folder above. Delete that
   folder to erase all stored accounts and tokens.
+  
 - `npm audit` may report moderate advisories in electron-builder's build-time
   dependencies. They are not shipped in the app. Do not run
   `npm audit fix --force`, which is a breaking change.
