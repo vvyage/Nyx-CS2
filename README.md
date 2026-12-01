@@ -11,6 +11,7 @@ Tracks each Steam account's CS2 matchmaking cooldown and allows you to create ac
 
 Works alright I guess... 
 Made with Claude.
+
 Everything stays on your PC. Accounts, the encrypted vault is in `%APPDATA%\steam-account-helper\`.
 Requirements: Windows 10 or 11
 
