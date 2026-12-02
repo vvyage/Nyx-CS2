@@ -34,6 +34,13 @@ export interface Account {
   passwordSaved: boolean;
   // The Steam login name saved in the vault, or null when none is saved.
   loginName: string | null;
+  // Free text written by the user. Empty string when none.
+  notes: string;
+  // Competitive unlock: true (unlocked), false (locked), null (not set). Set by hand, or to true
+  // when a competitive match is found in the match history.
+  competitiveUnlocked: boolean | null;
+  // Set when the match history showed a competitive match; null otherwise.
+  competitiveMatch: { checkedAt: string; tab: string; count: number } | null;
 }
 
 export interface CooldownProgress {
@@ -117,10 +124,12 @@ export type DisplayStatus =
 
 // idle: nothing to show. available: a newer release exists. downloading: fetching it.
 // downloaded: ready to install on restart.
-// Notification preferences. Both are off by default.
+// Notification preferences (both off by default) and the launch options kept on every account.
 export interface AppSettings {
   notifyCooldownEnd: boolean;
   notifyCheckFailed: boolean;
+  autoLaunchOptions: boolean;
+  launchOptionsText: string;
 }
 
 export interface UpdateStatus {
@@ -166,7 +175,7 @@ export interface Cs2Binding {
 }
 
 // Tabs of the CS2 window.
-export type Cs2TabId = "video" | "crosshair" | "mouse" | "keybinds";
+export type Cs2TabId = "video" | "crosshair" | "mouse" | "keybinds" | "launch";
 
 // Changes sent to the main process. Each group maps a setting name (or key name for bindings)
 // to its new value.
@@ -182,6 +191,8 @@ export interface SahApi {
   importRemembered(): Promise<Account[]>;
   removeAccount(id: string): Promise<Account[]>;
   setManual(id: string, expiresAtIso: string): Promise<Account[]>;
+  setNotes(id: string, text: string): Promise<Account[]>;
+  setCompetitive(id: string, unlocked: boolean | null): Promise<Account[]>;
   clearCooldown(id: string): Promise<Account[]>;
   refreshCooldown(id: string): Promise<Account[]>;
   refreshAllCooldowns(): Promise<Account[]>;
@@ -214,6 +225,8 @@ export interface SahApi {
     id: string,
     changes: Cs2Changes,
   ): Promise<{ state: Cs2State; backupId: string | null; changedCount: number }>;
+  cs2LaunchOptions(id: string): Promise<{ available: boolean; value: string; reason: string | null }>;
+  cs2SetLaunchOptions(id: string, value: string): Promise<{ value: string }>;
   cs2Open(id: string, tab?: Cs2TabId): Promise<void>;
   cs2Close(): Promise<void>;
   onCs2Select(callback: (id: string) => void): () => void;

@@ -4,6 +4,12 @@ import { displayStatus, localInputToIso } from "./status";
 import { Avatar, DetailStatus, errorText, guardNotice, signInBlock, useCooldownClock } from "./shared";
 import { Icon, type IconName } from "./Icon";
 
+const COMPETITIVE_OPTIONS: { label: string; value: boolean | null }[] = [
+  { label: "Not set", value: null },
+  { label: "Unlocked", value: true },
+  { label: "Locked", value: false },
+];
+
 // Root of the attached account panel window. Follows the account the main window selects.
 export function AccountWindow({ initialId }: { initialId: string }) {
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -63,9 +69,12 @@ function AccountPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // Saved-login form state. The password is cleared after use.
+  // Login fields. Name and password are edited with the pencil buttons. Accounts without a
+  // saved login start with both open. The password is cleared after use.
   const [loginName, setLoginName] = useState(account.steam?.accountName || account.loginName || "");
   const [loginPassword, setLoginPassword] = useState("");
+  const [editingName, setEditingName] = useState(!account.loginSaved);
+  const [editingPassword, setEditingPassword] = useState(!account.loginSaved);
   // True when the fields were filled with the login generated during signup.
   const [fromSignup, setFromSignup] = useState(false);
 
@@ -78,12 +87,18 @@ function AccountPanel({
         setLoginName(draft.accountName);
         setLoginPassword(draft.password);
         setFromSignup(true);
+        setEditingName(true);
+        setEditingPassword(true);
       })
       .catch(() => undefined);
   }, [account.id]);
   const [loginGuard, setLoginGuard] = useState<LoginStart | null>(null);
   const [guardCode, setGuardCode] = useState("");
   const [manualValue, setManualValue] = useState("");
+  // Notes text being edited. Reset when the saved notes change or another account is shown.
+  const savedNotes = account.notes ?? "";
+  const [notesValue, setNotesValue] = useState(savedNotes);
+  useEffect(() => setNotesValue(savedNotes), [account.id, savedNotes]);
   const [mailCodeBusy, setMailCodeBusy] = useState(false);
 
   // Password shown in the panel. Loaded from the vault only when the user asks for it.
@@ -144,6 +159,15 @@ function AccountPanel({
     }
   }
 
+  async function saveCompetitive(unlocked: boolean | null) {
+    if (account.competitiveUnlocked === unlocked) return;
+    if (await run(() => window.sah.setCompetitive(account.id, unlocked))) setNotice("Competitive status saved.");
+  }
+
+  async function saveNotes() {
+    if (await run(() => window.sah.setNotes(account.id, notesValue))) setNotice("Notes saved.");
+  }
+
   async function refreshOne() {
     if (await run(() => window.sah.refreshCooldown(account.id))) setNotice("Cooldown checked.");
   }
@@ -165,6 +189,8 @@ function AccountPanel({
     setLoginGuard(null);
     setGuardCode("");
     setFromSignup(false);
+    setEditingName(false);
+    setEditingPassword(false);
   }
 
   async function startSavedLogin() {
@@ -226,6 +252,7 @@ function AccountPanel({
   const status = displayStatus(account, now);
   // The Steam login name: from Steam's list when it has the account, else the name saved in the vault.
   const steamName = account.steam?.accountName || account.loginName || null;
+  const editingLogin = editingName || editingPassword;
 
   return (
     <div className="panel">
@@ -283,38 +310,70 @@ function AccountPanel({
       <Section icon="key" title="Login details">
         <div className="row">
           <span className="muted small">Name</span>
-          <code>{steamName ?? "Unknown"}</code>
-          <button disabled={!steamName} onClick={() => copyText(steamName ?? "", "Name")}>
-            Copy
+          {editingName ? (
+            <input
+              placeholder="Steam account name"
+              value={loginName}
+              onChange={(e) => setLoginName(e.target.value)}
+              autoComplete="off"
+              autoFocus
+            />
+          ) : (
+            <code>{steamName ?? "Unknown"}</code>
+          )}
+          <button
+            className="icon-btn small"
+            title={editingName ? "Stop editing the name" : "Change the login name"}
+            aria-label={editingName ? "Stop editing the name" : "Change the login name"}
+            aria-pressed={editingName}
+            onClick={() => setEditingName(!editingName)}
+          >
+            <Icon name="pencil" size={12} />
           </button>
+          {!editingName && (
+            <button disabled={!steamName} onClick={() => copyText(steamName ?? "", "Name")}>
+              Copy
+            </button>
+          )}
         </div>
         <div className="row">
           <span className="muted small">Password</span>
-          <code>{account.passwordSaved ? (shownPassword ?? "••••••••") : "Not saved"}</code>
+          {editingPassword ? (
+            <input
+              type="password"
+              placeholder="Password"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && loginName.trim() && loginPassword && startSavedLogin()}
+              autoComplete="new-password"
+              autoFocus
+            />
+          ) : (
+            <code>{account.passwordSaved ? (shownPassword ?? "••••••••") : "Not saved"}</code>
+          )}
           <button
-            disabled={!account.passwordSaved}
-            onClick={() => (shownPassword !== null ? setShownPassword(null) : revealPassword(false))}
+            className="icon-btn small"
+            title={editingPassword ? "Stop editing the password" : "Change the password"}
+            aria-label={editingPassword ? "Stop editing the password" : "Change the password"}
+            aria-pressed={editingPassword}
+            onClick={() => setEditingPassword(!editingPassword)}
           >
-            {shownPassword !== null ? "Hide" : "Show"}
+            <Icon name="pencil" size={12} />
           </button>
-          <button disabled={!account.passwordSaved} onClick={() => revealPassword(true)}>
-            Copy
-          </button>
-          {!account.passwordSaved && (
-            <span className="muted small">Save login below once to store the password.</span>
+          {!editingPassword && (
+            <>
+              <button
+                disabled={!account.passwordSaved}
+                onClick={() => (shownPassword !== null ? setShownPassword(null) : revealPassword(false))}
+              >
+                {shownPassword !== null ? "Hide" : "Show"}
+              </button>
+              <button disabled={!account.passwordSaved} onClick={() => revealPassword(true)}>
+                Copy
+              </button>
+            </>
           )}
         </div>
-      </Section>
-
-      <Section icon="monitor" title="Steam">
-        <p className="muted small">
-          {account.steamSignedIn
-            ? "Steam is currently signed in as this account."
-            : (signInBlock(account) ?? "Not the active Steam account. Sign in restarts Steam as this account.")}
-        </p>
-      </Section>
-
-      <Section icon="key" title="Saved login">
         <p className="muted small">
           {fromSignup
             ? "Filled with the login generated during signup. Save login again to keep it current."
@@ -345,31 +404,71 @@ function AccountPanel({
             </button>
           </div>
         ) : (
-          <div className="stack">
-            <input
-              placeholder="Steam account name"
-              value={loginName}
-              onChange={(e) => setLoginName(e.target.value)}
-              autoComplete="off"
-            />
-            <input
-              type="password"
-              placeholder="Password"
-              value={loginPassword}
-              onChange={(e) => setLoginPassword(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && loginName.trim() && loginPassword && startSavedLogin()}
-              autoComplete="new-password"
-            />
-            <button
-              className="block"
-              disabled={busy || !loginName.trim() || !loginPassword}
-              onClick={startSavedLogin}
-            >
-              <Icon name="key" />
-              {account.loginSaved ? "Save login again" : "Save login"}
-            </button>
-          </div>
+          editingLogin && (
+            <div className="stack">
+              <button
+                className="block"
+                disabled={busy || !loginName.trim() || !loginPassword}
+                onClick={startSavedLogin}
+              >
+                <Icon name="key" />
+                {account.loginSaved ? "Save login again" : "Save login"}
+              </button>
+              {!loginPassword && (
+                <p className="muted small">
+                  {editingPassword
+                    ? "Type the password to save the login."
+                    : "Saving needs the password. Use the pencil beside Password."}
+                </p>
+              )}
+            </div>
+          )
         )}
+      </Section>
+
+      <Section icon="monitor" title="Steam">
+        <p className="muted small">
+          {account.steamSignedIn
+            ? "Steam is currently signed in as this account."
+            : (signInBlock(account) ?? "Not the active Steam account. Sign in restarts Steam as this account.")}
+        </p>
+      </Section>
+
+      <Section icon="key" title="Competitive">
+        <p className="muted small">
+          {account.competitiveMatch && account.competitiveUnlocked
+            ? `Unlocked: a competitive match was found on the ${account.competitiveMatch.tab} tab (checked ${new Date(account.competitiveMatch.checkedAt).toLocaleString()}).`
+            : "Nyx marks this unlocked when a competitive match shows in the match history. You can also set it by hand."}
+        </p>
+        <div className="seg" role="group" aria-label="Competitive status">
+          {COMPETITIVE_OPTIONS.map((option) => (
+            <button
+              key={option.label}
+              className={account.competitiveUnlocked === option.value ? "on" : ""}
+              aria-pressed={account.competitiveUnlocked === option.value}
+              disabled={busy}
+              onClick={() => saveCompetitive(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </Section>
+
+      <Section icon="key" title="Notes">
+        <textarea
+          className="notes"
+          rows={3}
+          maxLength={1000}
+          placeholder="Anything you want to remember about this account"
+          value={notesValue}
+          onChange={(e) => setNotesValue(e.target.value)}
+        />
+        <div className="row">
+          <button onClick={saveNotes} disabled={busy || notesValue.trim() === savedNotes}>
+            Save notes
+          </button>
+        </div>
       </Section>
 
       <Section icon="calendar" title="Manual end">

@@ -217,7 +217,7 @@ export function signInBlock(account: Account): string | null {
 // The full reason from signInBlock is kept as the button's tooltip.
 export function signInHint(account: Account): string | null {
   if (account.steamSignedIn) return null;
-  if (!account.steam) return "Not on this machine";
+  if (!account.steam) return null;
   if (!account.steam.rememberPassword) return "Needs Remember my password";
   return null;
 }

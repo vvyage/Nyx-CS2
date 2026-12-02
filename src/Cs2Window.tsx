@@ -8,6 +8,7 @@ const TABS: { id: Cs2TabId; label: string }[] = [
   { id: "crosshair", label: "Crosshair" },
   { id: "mouse", label: "Mouse" },
   { id: "keybinds", label: "Keybinds" },
+  { id: "launch", label: "Launch options" },
 ];
 
 export function cs2TabFrom(value: string | null): Cs2TabId {
@@ -111,6 +112,249 @@ function bindingRows(base: Cs2Binding[] | null, edits: Record<string, string>): 
   return rows;
 }
 
+// Launch options for CS2, written into Steam's localconfig.vdf for this account. Saving replaces
+// the current value. Steam must be closed; the main process refuses otherwise.
+// Launch options for one account, with the all-accounts setting below it. Writes to Steam happen
+// after an inline confirmation, not a browser dialog.
+function LaunchOptionsTab({ account }: { account: Account }) {
+  const [available, setAvailable] = useState<boolean | null>(null);
+  const [reason, setReason] = useState<string | null>(null);
+  const [saved, setSaved] = useState("");
+  const [value, setValue] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setError(null);
+    setNotice(null);
+    setConfirming(false);
+    window.sah
+      .cs2LaunchOptions(account.id)
+      .then((result) => {
+        if (!active) return;
+        setAvailable(result.available);
+        setReason(result.reason);
+        setSaved(result.value);
+        setValue(result.value);
+      })
+      .catch((e: unknown) => {
+        if (active) setError(errorText(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, [account.id]);
+
+  const changed = value !== saved;
+
+  async function writeNow() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await window.sah.cs2SetLaunchOptions(account.id, value);
+      setSaved(result.value);
+      setValue(result.value);
+      setConfirming(false);
+      setNotice("Saved to Steam.");
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (available === null) {
+    return error ? <p className="warn-text small">{error}</p> : <p className="muted small">Reading launch options from Steam...</p>;
+  }
+
+  return (
+    <div className="launch-tab">
+      <section className="launch-section">
+        <div>
+          <h3 className="cs2-group-title">This account</h3>
+          <p className="muted small">Launch options CS2 starts with for this account. Saving replaces the value in Steam.</p>
+        </div>
+        {!available && <p className="muted small">{reason}</p>}
+        <input
+          placeholder="e.g. +fps_max 144 -novid"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          disabled={!available || busy}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <div className="launch-actions">
+          {confirming ? (
+            <div className="cs2-inline-confirm launch-confirm">
+              <span className="small">
+                Replace this account's launch options in Steam? Steam's file is backed up first. If Steam Cloud
+                sync is on for CS2, Steam may overwrite this later.
+              </span>
+              <button onClick={writeNow} disabled={busy}>
+                <Icon name="check" />
+                Replace
+              </button>
+              <button className="ghost" onClick={() => setConfirming(false)} disabled={busy}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <>
+              <button onClick={() => setConfirming(true)} disabled={!available || busy || !changed}>
+                Save to Steam
+              </button>
+              {changed && (
+                <button className="ghost" onClick={() => setValue(saved)} disabled={busy}>
+                  Revert
+                </button>
+              )}
+            </>
+          )}
+        </div>
+        {error && <p className="warn-text small">{error}</p>}
+        {notice && <p className="small">{notice}</p>}
+      </section>
+      <AllAccountsLaunchOptions />
+    </div>
+  );
+}
+
+// Keeps the same launch options on every account while Steam is closed, including accounts added
+// later. The setting is global, so it is shown under every account's launch options.
+function AllAccountsLaunchOptions() {
+  const [loaded, setLoaded] = useState(false);
+  const [on, setOn] = useState(false);
+  const [text, setText] = useState("");
+  const [savedOn, setSavedOn] = useState(false);
+  const [savedText, setSavedText] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    window.sah
+      .getSettings()
+      .then((settings) => {
+        if (!active) return;
+        setOn(settings.autoLaunchOptions);
+        setText(settings.launchOptionsText);
+        setSavedOn(settings.autoLaunchOptions);
+        setSavedText(settings.launchOptionsText);
+        setLoaded(true);
+      })
+      .catch((e: unknown) => {
+        if (active) setError(errorText(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const changed = on !== savedOn || text.trim() !== savedText;
+
+  function askToSave() {
+    if (on && text.trim() === "") {
+      setError("Enter launch options before turning this on.");
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setConfirming(true);
+  }
+
+  function revert() {
+    setOn(savedOn);
+    setText(savedText);
+    setError(null);
+  }
+
+  async function writeNow() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const saved = await window.sah.saveSettings({ autoLaunchOptions: on, launchOptionsText: text.trim() });
+      setOn(saved.autoLaunchOptions);
+      setText(saved.launchOptionsText);
+      setSavedOn(saved.autoLaunchOptions);
+      setSavedText(saved.launchOptionsText);
+      setConfirming(false);
+      setNotice(
+        saved.autoLaunchOptions
+          ? "Saved. Nyx applies it to each account while Steam is closed, and checks every 5 minutes."
+          : "Saved.",
+      );
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!loaded) return null;
+
+  return (
+    <section className="launch-section">
+      <div>
+        <h3 className="cs2-group-title">All accounts</h3>
+        <p className="muted small">
+          Keeps every account on the same launch options while Steam is closed. Accounts you add later get them too.
+          Each change is backed up first.
+        </p>
+      </div>
+      <label className="check">
+        <input type="checkbox" checked={on} disabled={busy || confirming} onChange={(e) => setOn(e.target.checked)} />
+        Keep all accounts on these launch options
+      </label>
+      <input
+        placeholder="e.g. +fps_max 144 -novid"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        disabled={busy || confirming}
+        autoComplete="off"
+        spellCheck={false}
+      />
+      <div className="launch-actions">
+        {confirming ? (
+          <div className="cs2-inline-confirm launch-confirm">
+            <span className="small">
+              {on
+                ? "Set these launch options on every account now? Each account's current Steam file is kept as a backup. If Steam Cloud sync is on for CS2, Steam may overwrite this."
+                : "Stop keeping launch options in sync? Accounts keep the values they have now."}
+            </span>
+            <button onClick={writeNow} disabled={busy}>
+              <Icon name="check" />
+              Confirm
+            </button>
+            <button className="ghost" onClick={() => setConfirming(false)} disabled={busy}>
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <>
+            <button onClick={askToSave} disabled={busy || !changed}>
+              Save for all accounts
+            </button>
+            {changed && (
+              <button className="ghost" onClick={revert} disabled={busy}>
+                Revert
+              </button>
+            )}
+          </>
+        )}
+      </div>
+      {error && <p className="warn-text small">{error}</p>}
+      {notice && <p className="small">{notice}</p>}
+    </section>
+  );
+}
+
 function Cs2Body({ account, tab, onTab }: { account: Account; tab: Cs2TabId; onTab: (tab: Cs2TabId) => void }) {
   const [state, setState] = useState<Cs2State | null>(null);
   // The backup being viewed. Edits start from it and are saved as a new backup.
@@ -126,6 +370,7 @@ function Cs2Body({ account, tab, onTab }: { account: Account; tab: Cs2TabId; onT
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [confirmingWrite, setConfirmingWrite] = useState(false);
 
   const changedCount =
     Object.keys(edits.video).length + Object.keys(edits.convars).length + Object.keys(edits.bindings).length;
@@ -222,12 +467,6 @@ function Cs2Body({ account, tab, onTab }: { account: Account; tab: Cs2TabId; onT
 
   async function applyToSteam() {
     if (!selectedId || changedCount === 0) return;
-    const ok = window.confirm(
-      "Write these changes into Steam's CS2 files for this account?\n\n" +
-        "The current Steam files are saved as a backup first. If Steam Cloud sync is on for CS2, " +
-        "Steam may overwrite this change later. Turn off CS2 cloud sync in Steam to keep it.",
-    );
-    if (!ok) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -235,6 +474,7 @@ function Cs2Body({ account, tab, onTab }: { account: Account; tab: Cs2TabId; onT
       const result = await window.sah.cs2ApplyToSteam(account.id, edits);
       setState(result.state);
       setEdits(NO_EDITS);
+      setConfirmingWrite(false);
       setNotice(
         `Written to Steam's CS2 files (${result.changedCount} change${result.changedCount === 1 ? "" : "s"}). ` +
           (result.backupId ? "The previous Steam files are kept as a backup." : "Steam's previous files were not backed up."),
@@ -347,18 +587,22 @@ function Cs2Body({ account, tab, onTab }: { account: Account; tab: Cs2TabId; onT
             </button>
           ))}
         </div>
-        <input
-          className="cs2-filter"
-          placeholder={tab === "keybinds" ? "Filter by key or command" : "Filter"}
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          autoComplete="off"
-          spellCheck={false}
-        />
+        {tab !== "launch" && (
+          <input
+            className="cs2-filter"
+            placeholder={tab === "keybinds" ? "Filter by key or command" : "Filter"}
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        )}
       </div>
 
       <div className="cs2-body">
-        {!selectedId ? (
+        {tab === "launch" ? (
+          <LaunchOptionsTab account={account} />
+        ) : !selectedId ? (
           <p className="muted small">No backup yet. Import from Steam first.</p>
         ) : tab === "keybinds" ? (
           bindings ? (
@@ -435,9 +679,29 @@ function Cs2Body({ account, tab, onTab }: { account: Account; tab: Cs2TabId; onT
               <Icon name="check" />
               Save as new backup
             </button>
-            <button onClick={applyToSteam} disabled={busy || changedCount === 0} title="Steam must be closed">
-              Write to Steam
-            </button>
+            {confirmingWrite ? (
+              <div className="cs2-inline-confirm launch-confirm">
+                <span className="small">
+                  Write these changes into Steam's CS2 files for this account? The current Steam files are backed up
+                  first. If Steam Cloud sync is on for CS2, Steam may overwrite this later.
+                </span>
+                <button onClick={applyToSteam} disabled={busy}>
+                  <Icon name="check" />
+                  Write
+                </button>
+                <button className="ghost" onClick={() => setConfirmingWrite(false)} disabled={busy}>
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setConfirmingWrite(true)}
+                disabled={busy || changedCount === 0}
+                title="Steam must be closed"
+              >
+                Write to Steam
+              </button>
+            )}
           </div>
         </div>
       )}

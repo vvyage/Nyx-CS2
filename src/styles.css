@@ -758,10 +758,9 @@ button.icon-only {
   font-size: 11px;
   cursor: help;
 }
-.card-foot .sign-in-hint + .sign-in {
-  margin-left: 0;
-}
 .card-foot .sign-in {
+  /* Always on its own row, right-aligned, so the footer does not shift when a badge is added */
+  flex-basis: 100%;
   margin-left: auto;
   display: inline-flex;
   align-items: center;
@@ -775,7 +774,8 @@ button.icon-only {
 .cs2-menu {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  /* Anchored to the gear's right edge so it stays inside the main window for cards on the right */
+  right: 0;
   z-index: 20;
   min-width: 170px;
   padding: 4px;
@@ -1031,6 +1031,7 @@ button.sid-value:hover {
 .sec-head .icon {
   color: var(--accent);
 }
+
 .panel-footer {
   display: flex;
   flex-wrap: wrap;
@@ -1072,6 +1073,12 @@ textarea:focus {
 input[type="datetime-local"] {
   flex: 1;
   color-scheme: dark;
+}
+.notes {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  margin-bottom: 6px;
 }
 
 /* One font everywhere, including buttons and IDs */
@@ -1238,6 +1245,48 @@ p {
   gap: 8px;
   max-width: 480px;
   font-size: 12px;
+}
+
+/* Launch options tab (Cs2Window.tsx): each section has its own block with even spacing */
+.launch-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.launch-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.launch-section:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+.launch-section > div > p {
+  margin: 4px 0 0;
+}
+.launch-section > .check {
+  align-self: flex-start;
+}
+.launch-section > input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.launch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 32px;
+}
+.launch-confirm {
+  max-width: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  line-height: 1.4;
 }
 .cs2-bar {
   display: flex;

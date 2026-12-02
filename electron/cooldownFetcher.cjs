@@ -4,7 +4,7 @@
 // accounts.json or logged.
 
 const { BrowserWindow, app, session } = require("electron");
-const { parseCompetitiveCooldown } = require("./steam-gcpd.cjs");
+const { parseCompetitiveCooldown, parseCompetitiveMatches } = require("./steam-gcpd.cjs");
 
 const COMMUNITY = "https://steamcommunity.com";
 const PAGE_TIMEOUT_MS = 30_000;
@@ -71,7 +71,7 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-// Loads the matchmaking page in a hidden window and parses the cooldown.
+// Returns the cooldown reading from the matchmaking page.
 // Returns a parser result: cooldown / expired / unknown (never "clear" by absence).
 // The caller must apply the account's saved login first.
 async function readCooldownPage(steamId64) {
@@ -86,15 +86,37 @@ async function readCooldownPage(steamId64) {
   return loadAndParse(steamId64, "matchhistorycompetitive");
 }
 
+// Looks for competitive matches on the Competitive Matches tab, then on the Scrimmage tab
+// (Steam labels some matches "Competitive <map>" there too). Stops at the first tab that lists
+// one. reason is set when a page could not be read, so "no match" is not reported as a fact.
+// The caller must apply the account's saved login first.
+async function readCompetitiveMatches(steamId64) {
+  const tabs = [
+    { tab: "matchhistorycompetitive", label: "Competitive Matches" },
+    { tab: "matchhistoryscrimmage", label: "Scrimmage Matches" },
+  ];
+  const problems = [];
+  for (const { tab, label } of tabs) {
+    const page = await loadPage(steamId64, tab);
+    if (!page.ok) {
+      problems.push(page.reason);
+      continue;
+    }
+    const { count } = parseCompetitiveMatches(page.html);
+    if (count > 0) return { found: true, count, tab: label, reason: null };
+  }
+  return { found: false, count: 0, tab: null, reason: problems.length ? problems.join(" ") : null };
+}
+
 const MISSING_TABLE_REASON = "Competitive Cooldown Expiration table not found on the page.";
 
 function isMissingTable(result) {
   return result.status === "unknown" && result.reason.startsWith(MISSING_TABLE_REASON);
 }
 
-// Loads the page once in a hidden window and parses it. Adds the final URL and page
-// title to a missing-table reason so the cause is visible without the page itself.
-async function loadAndParse(steamId64, tab) {
+// Loads a personal-data tab once in a hidden window and returns its HTML.
+// Returns { ok: false, reason } when Steam sent the page somewhere else.
+async function loadPage(steamId64, tab) {
   const win = new BrowserWindow({
     show: false,
     width: 1000,
@@ -112,38 +134,45 @@ async function loadAndParse(steamId64, tab) {
     const finalUrl = win.webContents.getURL();
     if (/steamcommunity\.com\/(login|openid)/i.test(finalUrl)) {
       return {
-        status: "unknown",
-        expiresAt: null,
+        ok: false,
         reason: "Steam sent the page to its login. The saved login was not accepted. Save the login again.",
       };
     }
     // Steam serves the profile page instead of the matchmaking page when the login is not
     // accepted for this account's personal data. That is not a parser problem.
-    if (!/\/gcpd\/730(\/|$)/.test(new URL(finalUrl).pathname)) {
+    const pathOnly = new URL(finalUrl).pathname;
+    if (!/\/gcpd\/730(\/|$)/.test(pathOnly)) {
       return {
-        status: "unknown",
-        expiresAt: null,
-        reason: `Steam showed the profile page (${new URL(finalUrl).pathname}) instead of the matchmaking page. The saved login was not accepted for this page.`,
+        ok: false,
+        reason: `Steam showed the profile page (${pathOnly}) instead of the matchmaking page. The saved login was not accepted for this page.`,
       };
     }
     const html = String(await win.webContents.executeJavaScript("document.documentElement.outerHTML", true));
-    const result = parseCompetitiveCooldown(html);
-    if (isMissingTable(result)) {
-      const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "").replace(/\s+/g, " ").trim();
-      const pathOnly = new URL(finalUrl).pathname;
-      return {
-        ...result,
-        reason: `${MISSING_TABLE_REASON} Page: ${pathOnly}, title "${title.slice(0, 80)}".`,
-      };
-    }
-    return result;
+    return { ok: true, html, pathOnly };
   } finally {
     win.destroy();
   }
+}
+
+// Loads one tab and parses the cooldown. Adds the final URL and page title to a
+// missing-table reason so the cause is visible without the page itself.
+async function loadAndParse(steamId64, tab) {
+  const page = await loadPage(steamId64, tab);
+  if (!page.ok) return { status: "unknown", expiresAt: null, reason: page.reason };
+  const result = parseCompetitiveCooldown(page.html);
+  if (isMissingTable(result)) {
+    const title = (page.html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "").replace(/\s+/g, " ").trim();
+    return {
+      ...result,
+      reason: `${MISSING_TABLE_REASON} Page: ${page.pathOnly}, title "${title.slice(0, 80)}".`,
+    };
+  }
+  return result;
 }
 
 module.exports = {
   applySteamCookies,
   forgetSession,
   readCooldownPage,
+  readCompetitiveMatches,
 };

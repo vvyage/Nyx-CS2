@@ -1,4 +1,4 @@
-const { test } = require("node:test");
+﻿const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -12,12 +12,12 @@ function tempFile() {
 }
 
 test("defaults are off", () => {
-  assert.deepEqual(settings.normalizeSettings(null), { notifyCooldownEnd: false, notifyCheckFailed: false });
+  assert.deepEqual(settings.normalizeSettings(null), { notifyCooldownEnd: false, notifyCheckFailed: false, autoLaunchOptions: false, launchOptionsText: "" });
 });
 
 test("normalize drops unknown keys and non-boolean values", () => {
   const result = settings.normalizeSettings({ notifyCooldownEnd: "yes", notifyCheckFailed: true, other: 1 });
-  assert.deepEqual(result, { notifyCooldownEnd: false, notifyCheckFailed: true });
+  assert.deepEqual(result, { notifyCooldownEnd: false, notifyCheckFailed: true, autoLaunchOptions: false, launchOptionsText: "" });
 });
 
 test("missing file loads defaults", () => {
@@ -34,7 +34,7 @@ test("save merges a partial change and persists it", () => {
   try {
     settings.saveSettings(file, { notifyCooldownEnd: true });
     const saved = settings.saveSettings(file, { notifyCheckFailed: true });
-    assert.deepEqual(saved, { notifyCooldownEnd: true, notifyCheckFailed: true });
+    assert.deepEqual(saved, { notifyCooldownEnd: true, notifyCheckFailed: true, autoLaunchOptions: false, launchOptionsText: "" });
     assert.deepEqual(settings.loadSettings(file), saved);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -91,4 +91,21 @@ test("a new expiry for the same account is reported again", () => {
   const later = [account("a", { source: "steam-page", expiresAt: "2026-11-15T10:45:00Z" })];
   const result = findEndedCooldowns(later, { sessionStartMs: SESSION_START, nowMs: NOW, announced });
   assert.deepEqual(result.map((item) => item.id), ["a"]);
+});
+
+test("launch options text must be one line of at most 500 characters", () => {
+  assert.equal(settings.isLaunchOptionsText("+fps_max 144 -novid"), true);
+  assert.equal(settings.isLaunchOptionsText(""), true);
+  assert.equal(settings.isLaunchOptionsText("a\nb"), false);
+  assert.equal(settings.isLaunchOptionsText("a\0b"), false);
+  assert.equal(settings.isLaunchOptionsText("x".repeat(501)), false);
+  assert.equal(settings.isLaunchOptionsText(42), false);
+});
+
+test("normalize keeps valid launch options and drops invalid ones", () => {
+  const kept = settings.normalizeSettings({ autoLaunchOptions: true, launchOptionsText: "-novid" });
+  assert.deepEqual(kept, { notifyCooldownEnd: false, notifyCheckFailed: false, autoLaunchOptions: true, launchOptionsText: "-novid" });
+  const dropped = settings.normalizeSettings({ autoLaunchOptions: "yes", launchOptionsText: "a\nb" });
+  assert.equal(dropped.autoLaunchOptions, false);
+  assert.equal(dropped.launchOptionsText, "");
 });

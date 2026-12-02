@@ -22,6 +22,7 @@ export type IconName =
   | "bell"
   | "mail"
   | "copy"
+  | "pencil"
   | "settings";
 
 const PATHS: Record<IconName, ReactNode> = {
@@ -43,6 +44,12 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
       <circle cx="9" cy="7" r="4" />
       <path d="M19 8v6M22 11h-6" />
+    </>
+  ),
+  pencil: (
+    <>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
     </>
   ),
   plus: <path d="M12 5v14M5 12h14" />,

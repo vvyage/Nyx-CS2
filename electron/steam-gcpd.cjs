@@ -112,8 +112,28 @@ function parseCompetitiveCooldown(html, now = new Date()) {
   };
 }
 
+// A match block labels its mode and map as "Competitive <Map>" (for example "Competitive
+// Ancient"), on the Competitive Matches tab and on the Scrimmage Matches tab. Page chrome and
+// table headers also contain "Competitive", so those words are excluded.
+const COMPETITIVE_LABEL = /\bCompetitive\s+([A-Z][A-Za-z0-9]*)/g;
+const NOT_A_MAP = new Set(["Cooldown", "Matches", "Expiration", "Level"]);
+
+/**
+ * Counts the competitive match blocks on a Personal Game Data match history page.
+ * count 0 means no competitive match is listed on this page.
+ */
+function parseCompetitiveMatches(html) {
+  const text = htmlToText(html);
+  let count = 0;
+  for (const match of text.matchAll(COMPETITIVE_LABEL)) {
+    if (!NOT_A_MAP.has(match[1])) count += 1;
+  }
+  return { count };
+}
+
 module.exports = {
   htmlToText,
   parseSteamGmtTimestamp,
   parseCompetitiveCooldown,
+  parseCompetitiveMatches,
 };

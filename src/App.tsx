@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState } from "react";
 import type { Account, AppSettings, Cs2TabId, CooldownProgress, LoginStart, MailGuardCode, SavedMail, SignupCredentials, SignupMode, VaultStatus } from "./types";
 import { presetForEmail } from "./mailPresets";
 import { displayStatus } from "./status";
@@ -16,6 +16,8 @@ const cs2Id = params.get("cs2");
 
 // Shown over the add card while a Steam sign-in runs. A Steam Guard email can add a wait of up to a minute.
 const SIGNING_IN_MESSAGE = "Signing in to Steam. This can take up to a minute.";
+const SIGNUP_NEXT_STEP =
+  "Next: open Steam, sign in to this account, and tick 'Remember my password'.";
 
 export function App() {
   if (panelId) {
@@ -141,6 +143,8 @@ function Dashboard() {
   const [signupUser, setSignupUser] = useState("");
   const [signupPass, setSignupPass] = useState("");
   const [signupMessage, setSignupMessage] = useState<string | null>(null);
+  // Set while a finished signup is still signing in, so the success notice can say what to do next.
+  const signupJustDone = useRef(false);
   const [progress, setProgress] = useState<CooldownProgress>({
     kind: "idle",
     running: false,
@@ -168,6 +172,10 @@ function Dashboard() {
       .catch(() => {});
     // Automatic reads push fresh accounts from the main process.
     const offAccounts = window.sah.onAccountsChanged(setAccounts);
+    // Steam sign-in state changes outside Nyx (for example after "Remember my password" in the
+    // Steam client). Reload the list when the window is focused again so the card hints stay current.
+    const reloadOnFocus = () => window.sah.listAccounts().then(setAccounts).catch(() => {});
+    window.addEventListener("focus", reloadOnFocus);
     // Progress for both manual and automatic refreshes. Read the current state too, in
     // case a refresh started before this view mounted.
     window.sah.getCooldownProgress().then(setProgress).catch(() => {});
@@ -177,6 +185,7 @@ function Dashboard() {
     // Results of background tasks, such as the CS2 license request after a signup.
     const offNotice = window.sah.onNotice((text) => setNotice(text));
     return () => {
+      window.removeEventListener("focus", reloadOnFocus);
       offAccounts();
       offProgress();
       offPanelClosed();
@@ -285,11 +294,14 @@ function Dashboard() {
     }
   }
 
-  // Finishes a sign-in for a new account, then saves its refresh token.
+  // Finishes a sign-in for a new account, then saves its refresh token. After a signup the
+  // notice also says what to do next, because Sign in needs Steam to remember the password.
   async function finishAddWithLogin(pendingId: string) {
+    const afterSignup = signupJustDone.current;
+    signupJustDone.current = false;
     const result = await window.sah.loginFinish({ pendingId });
     setAccounts(result.accounts);
-    setNotice(result.message);
+    setNotice(afterSignup ? `${result.message} ${SIGNUP_NEXT_STEP}` : result.message);
     setNewLoginName("");
     setNewLoginGuard(null);
     setNewGuardCode("");
@@ -489,6 +501,7 @@ function Dashboard() {
     setSigningIn(SIGNING_IN_MESSAGE);
     setError(null);
     setNotice(null);
+    signupJustDone.current = true;
     try {
       const start = await window.sah.signupComplete({ username: signupUser.trim(), password: signupPass });
       clearSignupView();
@@ -504,6 +517,7 @@ function Dashboard() {
       if (start.guards.length > 0) setNotice("Approve the sign-in in your Steam mobile app.");
       await finishAddWithLogin(start.pendingId);
     } catch (e) {
+      signupJustDone.current = false;
       setError(errorText(e));
     } finally {
       setBusy(false);
@@ -806,6 +820,7 @@ function Dashboard() {
                     <Icon name="copy" size={14} />
                   </button>
                 </div>
+                <p className="muted small">Steam's join page does not accept auto-fill for the password. Copy it manually.</p>
                 {signupMessage && <p className="warn-text small">{signupMessage}</p>}
                 <div className="row">
                   <button onClick={finishSignup} disabled={busy || !signupUser.trim() || !signupPass}>
@@ -972,6 +987,18 @@ function Dashboard() {
                   state={account.loginSaved ? "on" : "off"}
                   title={account.loginSaved ? "Saved login in the vault" : "No saved login"}
                 />
+                {account.competitiveUnlocked !== null && (
+                  <Badge
+                    icon={account.competitiveUnlocked ? "check" : "x"}
+                    label="Competitive"
+                    state={account.competitiveUnlocked ? "on" : "off"}
+                    title={
+                      account.competitiveUnlocked
+                        ? "Competitive unlocked (from match history or set by hand in the account panel)"
+                        : "Competitive locked (set by hand in the account panel)"
+                    }
+                  />
+                )}
                 <div className="cs2-menu-wrap" onClick={(e) => e.stopPropagation()}>
                   <button
                     className={`icon-btn small${cs2MenuId === account.id ? " active" : ""}`}

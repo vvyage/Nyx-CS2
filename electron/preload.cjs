@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld("sah", {
   importRemembered: () => ipcRenderer.invoke("accounts:importRemembered"),
   removeAccount: (id) => ipcRenderer.invoke("accounts:remove", id),
   setManual: (id, expiresAtIso) => ipcRenderer.invoke("accounts:setManual", id, expiresAtIso),
+  setNotes: (id, text) => ipcRenderer.invoke("accounts:setNotes", id, text),
+  setCompetitive: (id, unlocked) => ipcRenderer.invoke("accounts:setCompetitive", id, unlocked),
   clearCooldown: (id) => ipcRenderer.invoke("accounts:clearCooldown", id),
   refreshCooldown: (id) => ipcRenderer.invoke("accounts:refreshOne", id),
   refreshAllCooldowns: () => ipcRenderer.invoke("accounts:refreshAll"),
@@ -31,6 +33,8 @@ contextBridge.exposeInMainWorld("sah", {
   cs2Settings: (id, snapshotId) => ipcRenderer.invoke("cs2:settings", id, snapshotId),
   cs2SaveSettings: (id, snapshotId, changes) => ipcRenderer.invoke("cs2:saveSettings", id, snapshotId, changes),
   cs2ApplyToSteam: (id, changes) => ipcRenderer.invoke("cs2:applyToSteam", id, changes),
+  cs2LaunchOptions: (id) => ipcRenderer.invoke("cs2:launchOptions", id),
+  cs2SetLaunchOptions: (id, value) => ipcRenderer.invoke("cs2:setLaunchOptions", id, value),
   // Opens (or re-targets) the CS2 window across the top of the main window.
   cs2Open: (id, tab) => ipcRenderer.invoke("cs2:open", id, tab),
   cs2Close: () => ipcRenderer.invoke("cs2:close"),

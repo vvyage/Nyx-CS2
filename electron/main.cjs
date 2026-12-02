@@ -9,6 +9,7 @@ const steamAuth = require("./steamAuth.cjs");
 const signupHelper = require("./signupHelper.cjs");
 const signupUtils = require("./signupUtils.cjs");
 const cs2Config = require("./cs2Config.cjs");
+const launchOptions = require("./launchOptions.cjs");
 const settingsStore = require("./settings.cjs");
 const SteamUser = require("steam-user");
 const { createFreeLicenseRequester } = require("./freeLicense.cjs");
@@ -46,6 +47,9 @@ const AUTO_REFRESH_MS = 30 * 60 * 1000;
 const AUTO_REFRESH_FIRST_MS = 5 * 1000;
 const ACTIVE_POLL_MS = 10 * 1000;
 const COOLDOWN_CHECK_MS = 60 * 1000;
+// Launch options sync: first pass 20 s after launch, then every 5 minutes.
+const LAUNCH_SYNC_FIRST_MS = 20 * 1000;
+const LAUNCH_SYNC_MS = 5 * 60 * 1000;
 
 // Only parsed results are stored: no HTML, passwords, cookies, or tokens.
 const storePath = () => path.join(app.getPath("userData"), "accounts.json");
@@ -111,7 +115,18 @@ async function cs2Summary(account) {
 function loadAccounts() {
   try {
     const parsed = JSON.parse(fs.readFileSync(storePath(), "utf8"));
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    // Accounts saved before notes existed have no field; give them an empty one.
+    for (const account of parsed) {
+      if (typeof account.notes !== "string") account.notes = "";
+      if (account.competitiveUnlocked !== true && account.competitiveUnlocked !== false) {
+        account.competitiveUnlocked = null;
+      }
+      if (!account.competitiveMatch || typeof account.competitiveMatch !== "object") {
+        account.competitiveMatch = null;
+      }
+    }
+    return parsed;
   } catch {
     return [];
   }
@@ -190,6 +205,8 @@ function validSteamId(steamId64) {
   return steamId64;
 }
 
+const NOTES_MAX = 1000;
+
 function newAccount(steamId64, profile) {
   return {
     id: crypto.randomUUID(),
@@ -198,6 +215,11 @@ function newAccount(steamId64, profile) {
     avatarUrl: (profile && profile.avatarUrl) || null,
     // null means never checked: rendered as unknown, never as clear.
     cooldown: null,
+    notes: "",
+    // true (unlocked), false (locked), or null (not set). Set by hand, or to true when a
+    // competitive match is found in the match history (competitiveMatch).
+    competitiveUnlocked: null,
+    competitiveMatch: null,
   };
 }
 
@@ -277,6 +299,23 @@ function storePageResult(id, result) {
       checkedAt: new Date().toISOString(),
     };
   });
+}
+
+// Looks for a competitive match in the account's match history. The first match found sets
+// competitiveUnlocked to true. Once it is true the check is skipped, so the extra page reads
+// stop. Runs after a cooldown read, with the saved login already applied to the session.
+async function checkCompetitiveMatches(account, label) {
+  if (account.competitiveUnlocked === true) return;
+  const found = await cooldownFetcher.readCompetitiveMatches(account.steamId64);
+  if (!found.found) {
+    if (found.reason) console.info(`[matches] ${account.steamId64}: ${found.reason}`);
+    return;
+  }
+  updateAccount(account.id, (item) => {
+    item.competitiveUnlocked = true;
+    item.competitiveMatch = { checkedAt: new Date().toISOString(), tab: found.tab, count: found.count };
+  });
+  addProgressLog(`${label}: competitive match found on ${found.tab}, marked unlocked`);
 }
 
 // Puts a saved-login session into the account's partition. Returns null on success, or
@@ -385,6 +424,11 @@ function refreshCooldowns(onlyId = null) {
           addProgressLog(`${label}: ${describeResult(result)}`);
           if (result.status === "unknown") reportCheckFailure(account.id, label, result.reason);
           else announcedFailures.delete(account.id);
+          try {
+            await checkCompetitiveMatches(account, label);
+          } catch (error) {
+            console.info(`[matches] ${account.steamId64}: check failed: ${error instanceof Error ? error.message : error}`);
+          }
         } else {
           addProgressLog(`${label}: skipped, vault is locked`);
         }
@@ -449,6 +493,7 @@ function registerIpc() {
     const profile = await lookupProfile(steamId64);
     accounts.push(newAccount(steamId64, profile));
     saveAccounts(accounts);
+    syncLaunchOptions().catch(() => {});
     return respond(accounts);
   });
 
@@ -482,6 +527,7 @@ function registerIpc() {
       const updated = await refreshProfiles(accounts);
       setProgressPhase("Saving accounts");
       saveAccounts(accounts);
+      syncLaunchOptions().catch(() => {});
       addProgressLog(`Sync complete: ${updated} of ${accounts.length} profiles updated`);
       return respond(accounts);
     } finally {
@@ -565,6 +611,35 @@ function registerIpc() {
       changes,
     });
     return { state: await cs2Summary(account), backupId: result.backupId, changedCount: result.changedCount };
+  });
+
+  // CS2 launch options as Steam stores them for this account. available is false when Steam
+  // has no config for the account on this PC.
+  ipcMain.handle("cs2:launchOptions", async (_event, id) => {
+    const account = requireAccount(loadAccounts(), requireString(id, "Account"));
+    const steamRoot = await steamClient.steamDir().catch(() => null);
+    if (!steamRoot) return { available: false, value: "", reason: "Steam is not installed on this PC." };
+    const file = launchOptions.localConfigPath(steamRoot, account.steamId64);
+    if (!fs.existsSync(file)) {
+      return { available: false, value: "", reason: "Steam has no config for this account on this PC. Sign in to it in Steam once." };
+    }
+    return { available: true, value: launchOptions.readLaunchOptions(fs.readFileSync(file, "utf8")), reason: null };
+  });
+
+  // Writes CS2 launch options into Steam's localconfig.vdf. Refused while Steam runs, because a
+  // running client rewrites this file. The previous file is copied to the backup folder first.
+  ipcMain.handle("cs2:setLaunchOptions", async (_event, id, value) => {
+    const account = requireAccount(loadAccounts(), requireString(id, "Account"));
+    if (typeof value !== "string") throw new Error("Launch options must be text.");
+    if (await steamClient.isSteamRunning()) {
+      throw new Error("Close Steam first. A running Steam can overwrite this setting.");
+    }
+    const steamRoot = await steamClient.steamDir();
+    const result = writeAccountLaunchOptions(account, value, steamRoot);
+    if (result.status === "no-config") {
+      throw new Error("Steam has no config for this account on this PC. Sign in to it in Steam once.");
+    }
+    return { value: result.value };
   });
 
   ipcMain.handle("vault:status", async () => tokenVault().status());
@@ -652,6 +727,7 @@ function registerIpc() {
         const created = newAccount(result.steamId64, await lookupProfile(result.steamId64));
         accounts.push(created);
         saveAccounts(accounts);
+        syncLaunchOptions().catch(() => {});
         targetId = created.id;
         message = "Account added and login saved.";
       }
@@ -714,6 +790,30 @@ function registerIpc() {
       reason: "Entered manually.",
       checkedAt: new Date().toISOString(),
     };
+    saveAccounts(accounts);
+    return respond(accounts);
+  });
+
+  // Free-text notes for one account. Empty text clears them. Stored in accounts.json only.
+  ipcMain.handle("accounts:setNotes", async (_event, id, text) => {
+    const accounts = loadAccounts();
+    const account = requireAccount(accounts, id);
+    if (typeof text !== "string" || text.length > NOTES_MAX) {
+      throw new Error(`Notes must be ${NOTES_MAX} characters or fewer.`);
+    }
+    account.notes = text.trim();
+    saveAccounts(accounts);
+    return respond(accounts);
+  });
+
+  // Manual competitive unlock flag: true (unlocked), false (locked), or null (not set).
+  ipcMain.handle("accounts:setCompetitive", async (_event, id, unlocked) => {
+    if (unlocked !== true && unlocked !== false && unlocked !== null) {
+      throw new Error("Competitive status must be unlocked, locked, or not set.");
+    }
+    const accounts = loadAccounts();
+    const account = requireAccount(accounts, id);
+    account.competitiveUnlocked = unlocked;
     saveAccounts(accounts);
     return respond(accounts);
   });
@@ -827,12 +927,26 @@ function registerIpc() {
     const before = settingsStore.loadSettings(settingsPath());
     const safe = {};
     for (const key of Object.keys(settingsStore.DEFAULTS)) {
-      if (change && typeof change[key] === "boolean") safe[key] = change[key];
+      if (key === "launchOptionsText") {
+        if (change && change[key] !== undefined) {
+          if (!settingsStore.isLaunchOptionsText(change[key])) {
+            throw new Error(`Launch options must be one line, ${settingsStore.LAUNCH_OPTIONS_MAX} characters or fewer.`);
+          }
+          safe[key] = change[key];
+        }
+      } else if (change && typeof change[key] === "boolean") {
+        safe[key] = change[key];
+      }
     }
     const saved = settingsStore.saveSettings(settingsPath(), safe);
     // Confirms when a notification type is switched on, so the user can see it works.
-    if (Object.keys(settingsStore.DEFAULTS).some((key) => safe[key] === true && !before[key])) {
+    const notifyKeys = Object.keys(settingsStore.DEFAULTS).filter((key) => key.startsWith("notify"));
+    if (notifyKeys.some((key) => safe[key] === true && !before[key])) {
       notify("Notifications are now active", "Nyx will show a Windows notice for the alerts you have turned on.");
+    }
+    // Applies the launch options straight away when they are on (Steam closed) and the text changed or was just switched on.
+    if (saved.autoLaunchOptions && (!before.autoLaunchOptions || saved.launchOptionsText !== before.launchOptionsText)) {
+      syncLaunchOptions().catch((error) => console.warn(`[launch] ${error.message}`));
     }
     return saved;
   });
@@ -844,6 +958,54 @@ function registerIpc() {
     updater.install();
     return { ok: true };
   });
+}
+
+// Writes CS2 launch options for one account into Steam's localconfig.vdf. The caller checks that
+// Steam is closed. Returns status "written", "unchanged", or "no-config" (Steam has no file for
+// this account yet). Steam's previous file is copied to the backup folder before any write.
+function writeAccountLaunchOptions(account, value, steamRoot) {
+  const file = launchOptions.localConfigPath(steamRoot, account.steamId64);
+  if (!fs.existsSync(file)) return { status: "no-config", value: "" };
+  const original = fs.readFileSync(file, "utf8");
+  if (launchOptions.readLaunchOptions(original) === value) return { status: "unchanged", value };
+  const updated = launchOptions.writeLaunchOptions(original, value);
+  const backupDir = path.join(cs2StorePath(), account.steamId64, "launch-backups");
+  fs.mkdirSync(backupDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  fs.writeFileSync(path.join(backupDir, `localconfig-${stamp}.vdf`), original, "utf8");
+  const tmp = `${file}.nyx-tmp`;
+  fs.writeFileSync(tmp, updated, "utf8");
+  fs.renameSync(tmp, file);
+  return { status: "written", value: launchOptions.readLaunchOptions(updated) };
+}
+
+// Keeps every account's CS2 launch options at the saved text while Steam is closed. Runs when the
+// setting changes, when an account is added, at launch, and on a timer, so accounts added while
+// Steam was open, or not yet signed in on this PC, are picked up later. Returns how many were written.
+let launchSyncRunning = false;
+async function syncLaunchOptions() {
+  const settings = settingsStore.loadSettings(settingsPath());
+  if (!settings.autoLaunchOptions || !settings.launchOptionsText) return 0;
+  if (launchSyncRunning) return 0;
+  launchSyncRunning = true;
+  try {
+    // A running Steam rewrites this file, so nothing is written until it is closed.
+    if (await steamClient.isSteamRunning().catch(() => true)) return 0;
+    const steamRoot = await steamClient.steamDir().catch(() => null);
+    if (!steamRoot) return 0;
+    let written = 0;
+    for (const account of loadAccounts()) {
+      try {
+        if (writeAccountLaunchOptions(account, settings.launchOptionsText, steamRoot).status === "written") written += 1;
+      } catch (error) {
+        console.warn(`[launch] ${account.steamId64}: ${error.message}`);
+      }
+    }
+    if (written > 0) console.log(`[launch] launch options applied to ${written} account(s)`);
+    return written;
+  } finally {
+    launchSyncRunning = false;
+  }
 }
 
 // Requests the free CS2 license for an account created by the signup flow. The Steam Guard
@@ -1248,6 +1410,9 @@ app.whenReady().then(() => {
   }, ACTIVE_POLL_MS);
   setInterval(() => refreshCooldowns().catch(() => {}), AUTO_REFRESH_MS);
   setInterval(checkCooldownEndings, COOLDOWN_CHECK_MS);
+  // Launch options: a first pass shortly after launch, then every few minutes while Steam is closed.
+  setTimeout(() => syncLaunchOptions().catch(() => {}), LAUNCH_SYNC_FIRST_MS);
+  setInterval(() => syncLaunchOptions().catch(() => {}), LAUNCH_SYNC_MS);
   updater.start();
 });
 

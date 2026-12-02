@@ -3,7 +3,16 @@ const assert = require("node:assert/strict");
 const {
   parseSteamGmtTimestamp,
   parseCompetitiveCooldown,
+  parseCompetitiveMatches,
 } = require("./steam-gcpd.cjs");
+
+// Match history block shaped like the Scrimmage tab (map label, date, player rows).
+const matchBlock = (mode, date) => `
+<div class="match">
+<div class="map"><img alt=""><div>${mode}</div><div>${date}</div></div>
+<table><tr><th>Player Name</th><th>Ping</th><th>K</th></tr>
+<tr><td>VibuNibuOlen</td><td>11</td><td>8</td></tr></table>
+</div>`;
 
 // Fixtures copied from real saved pages (only the relevant table, no account data).
 const cooldownTable = (value) => `
@@ -81,4 +90,24 @@ test("unrelated dates in other tables are ignored", () => {
   const result = parseCompetitiveCooldown(html, NOW);
 
   assert.equal(result.status, "unknown");
+});
+
+// Tab navigation as on every match history page (contains "Competitive Matches").
+const tabsOnly = `<div class="tabs"><a>Competitive Matches</a><a>Ranked Competitive Matches</a><a>Scrimmage Matches</a></div>`;
+
+test("counts competitive match blocks on a match history page", () => {
+  const html = tabsOnly + matchBlock("Competitive Ancient", "2026-11-30 16:11:20 GMT") + matchBlock("Competitive Ancient", "2026-11-30 15:52:31 GMT");
+
+  assert.equal(parseCompetitiveMatches(html).count, 2);
+});
+
+test("a scrimmage page with other modes has no competitive matches", () => {
+  const html = tabsOnly + matchBlock("Wingman Anubis", "2026-11-29 10:00:00 GMT") + matchBlock("Scrimmage Dust II", "2026-11-28 10:00:00 GMT");
+
+  assert.equal(parseCompetitiveMatches(html).count, 0);
+});
+
+test("the cooldown table and tab labels are not counted as matches", () => {
+  assert.equal(parseCompetitiveMatches(cooldownTable("2026-11-15 03:33:51 GMT") + tabsOnly).count, 0);
+  assert.equal(parseCompetitiveMatches(noDataPage).count, 0);
 });

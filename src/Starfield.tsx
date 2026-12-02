@@ -155,8 +155,8 @@ export function Starfield() {
       if (event.relatedTarget === null) pointer = null;
     };
 
-    // Animate only while the window is shown and focused. A hidden, minimized, or unfocused
-    // window keeps its last frame on the canvas, so it looks still and costs nothing.
+    // Animate while the window is shown, focused or not, so switching between Nyx windows does
+    // not stop the background in one of them. A hidden or minimized window stops.
     const start = () => {
       if (running) return;
       running = true;
@@ -168,7 +168,7 @@ export function Starfield() {
       cancelAnimationFrame(raf);
     };
     const sync = () => {
-      if (!document.hidden && document.hasFocus()) start();
+      if (!document.hidden) start();
       else stop();
     };
 
@@ -181,8 +181,6 @@ export function Starfield() {
       window.addEventListener("mousemove", onMove);
       window.addEventListener("mouseout", onLeave);
       document.addEventListener("visibilitychange", sync);
-      window.addEventListener("focus", sync);
-      window.addEventListener("blur", sync);
       sync();
     }
 
@@ -192,8 +190,6 @@ export function Starfield() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseout", onLeave);
       document.removeEventListener("visibilitychange", sync);
-      window.removeEventListener("focus", sync);
-      window.removeEventListener("blur", sync);
     };
   }, []);
 
