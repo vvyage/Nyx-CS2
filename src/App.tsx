@@ -81,16 +81,21 @@ function MainApp() {
   );
 }
 
-// Local date and time to the second, for the mail code list.
-function formatMailTime(ms: number): string {
+// Local date and time to the second, for the mail code list. clock24 picks 24-hour or 12-hour time.
+function formatMailTime(ms: number, clock24: boolean): string {
   return new Date(ms).toLocaleString(undefined, {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
+    hour12: !clock24,
   });
 }
+
+// How many of the newest Steam Guard codes the mail codes section lists.
+const MAIL_CODES_SHOWN = 3;
+const CLOCK24_KEY = "nyx.clock24";
 
 function rank(status: ReturnType<typeof displayStatus>): number {
   if (status.kind === "blocked") return 0;
@@ -115,6 +120,8 @@ function Dashboard() {
   const [mailCodesOpen, setMailCodesOpen] = useState(false);
   const [mailCodes, setMailCodes] = useState<{ codes: MailGuardCode[]; checkedAt: number } | null>(null);
   const [mailCodesBusy, setMailCodesBusy] = useState(false);
+  // Time format for the mail codes list. Remembered on this PC.
+  const [clock24, setClock24] = useState(() => localStorage.getItem(CLOCK24_KEY) === "1");
   // Notification preferences, loaded once. Null until the saved values arrive.
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [addTab, setAddTab] = useState<"login" | "create">("create");
@@ -368,6 +375,13 @@ function Dashboard() {
   }
 
   // Reads the Steam Guard codes from the saved mailbox. Shows an error banner if the mailbox fails.
+  function toggleClock24() {
+    setClock24((on) => {
+      localStorage.setItem(CLOCK24_KEY, on ? "0" : "1");
+      return !on;
+    });
+  }
+
   async function loadMailCodes() {
     setMailCodesBusy(true);
     try {
@@ -554,10 +568,28 @@ function Dashboard() {
   return (
     <div className="shell">
       <div className="toolbar">
-        <div className="counts">
-          <Count icon="clock" value={counts.blocked} label="cooldown" tone="warn" />
-          <Count icon="check" value={counts.clear} label="clear" tone="ok" />
-          <Count icon="help" value={counts.unknown} label="unknown" tone="muted" />
+        <div className="toolbar-start">
+          <div className="counts">
+            <Count icon="clock" value={counts.blocked} label="cooldown" tone="warn" />
+            <Count icon="check" value={counts.clear} label="clear" tone="ok" />
+            <Count icon="help" value={counts.unknown} label="unknown" tone="muted" />
+          </div>
+          {(error || notice) && (
+            <div className={`toolbar-notice${error ? " error" : ""}`} role="status" title={error ?? notice ?? undefined}>
+              <span>{error ?? notice}</span>
+              <button
+                className="icon-btn small"
+                title="Dismiss"
+                aria-label="Dismiss"
+                onClick={() => {
+                  setError(null);
+                  setNotice(null);
+                }}
+              >
+                <Icon name="x" size={14} />
+              </button>
+            </div>
+          )}
         </div>
         <div className="actions">
           <UpdateButton onError={setError} />
@@ -643,23 +675,6 @@ function Dashboard() {
         </div>
       )}
 
-      {(error || notice) && (
-        <div className={error ? "banner error" : "banner"}>
-          <span>{error ?? notice}</span>
-          <button
-            className="icon-btn small"
-            title="Dismiss"
-            aria-label="Dismiss"
-            onClick={() => {
-              setError(null);
-              setNotice(null);
-            }}
-          >
-            <Icon name="x" size={14} />
-          </button>
-        </div>
-      )}
-
       {notifyOpen && (
         <section className="add-card" aria-label="Notifications">
           <p className="muted small">Windows notifications. Both are off until you turn them on.</p>
@@ -687,17 +702,27 @@ function Dashboard() {
       {mailCodesOpen && (
         <section className="add-card mail-codes" aria-label="Mail codes">
           <div className="mail-codes-head">
-            <span className="mail-codes-title">Steam Guard codes, last 24 hours</span>
-            <button
-              className={`icon-btn labelled${mailCodesBusy ? " spin" : ""}`}
-              title="Check the mailbox again"
-              aria-label="Check the mailbox again"
-              onClick={loadMailCodes}
-              disabled={mailCodesBusy || !savedMail}
-            >
-              <Icon name="refresh" />
-              <span>Check again</span>
-            </button>
+            <span className="mail-codes-title">Latest Steam Guard codes, last 24 hours</span>
+            <div className="mail-codes-actions">
+              <button
+                className={`icon-btn labelled${clock24 ? " active" : ""}`}
+                title="Show times in 24-hour format"
+                aria-pressed={clock24}
+                onClick={toggleClock24}
+              >
+                <span>24-hour time</span>
+              </button>
+              <button
+                className={`icon-btn labelled${mailCodesBusy ? " spin" : ""}`}
+                title="Check the mailbox again"
+                aria-label="Check the mailbox again"
+                onClick={loadMailCodes}
+                disabled={mailCodesBusy || !savedMail}
+              >
+                <Icon name="refresh" />
+                <span>Check again</span>
+              </button>
+            </div>
           </div>
           {!savedMail ? (
             <p className="muted small">No mailbox saved. Save one in the Add card's Create tab first.</p>
@@ -705,15 +730,15 @@ function Dashboard() {
             <p className="muted small">{mailCodesBusy ? "Reading the mailbox..." : "Not checked yet."}</p>
           ) : mailCodes.codes.length === 0 ? (
             <p className="muted small">
-              No Steam Guard email in the last 24 hours. Checked {formatMailTime(mailCodes.checkedAt)}.
+              No Steam Guard email in the last 24 hours. Checked {formatMailTime(mailCodes.checkedAt, clock24)}.
             </p>
           ) : (
             <ul className="mail-code-list">
-              {mailCodes.codes.map((item) => (
+              {mailCodes.codes.slice(0, MAIL_CODES_SHOWN).map((item) => (
                 <li key={`${item.receivedAt}-${item.code}-${item.folder}`}>
                   <span className="mail-code">{item.code}</span>
                   <span className="mail-code-time" title="Time the mail server received the email">
-                    {formatMailTime(item.receivedAt)}
+                    {formatMailTime(item.receivedAt, clock24)}
                   </span>
                   <span className="chip">{item.folder === "INBOX" ? "Inbox" : "Spam"}</span>
                   <button
@@ -987,18 +1012,17 @@ function Dashboard() {
                   state={account.loginSaved ? "on" : "off"}
                   title={account.loginSaved ? "Saved login in the vault" : "No saved login"}
                 />
-                {account.competitiveUnlocked !== null && (
-                  <Badge
-                    icon={account.competitiveUnlocked ? "check" : "x"}
-                    label="Competitive"
-                    state={account.competitiveUnlocked ? "on" : "off"}
-                    title={
-                      account.competitiveUnlocked
-                        ? "Competitive unlocked (from match history or set by hand in the account panel)"
-                        : "Competitive locked (set by hand in the account panel)"
-                    }
-                  />
-                )}
+                <Badge
+                  icon={account.competitiveUnlocked ? "check" : "x"}
+                  label="Competitive"
+                  state={account.competitiveUnlocked ? "on" : "off"}
+                  title={
+                    account.competitiveUnlocked
+                      ? "Competitive unlocked (from match history or set by hand in the account panel)"
+                      : "Competitive locked (set by hand in the account panel)"
+                  }
+                />
+
                 <div className="cs2-menu-wrap" onClick={(e) => e.stopPropagation()}>
                   <button
                     className={`icon-btn small${cs2MenuId === account.id ? " active" : ""}`}

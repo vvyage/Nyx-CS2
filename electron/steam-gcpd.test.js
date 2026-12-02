@@ -111,3 +111,20 @@ test("the cooldown table and tab labels are not counted as matches", () => {
   assert.equal(parseCompetitiveMatches(cooldownTable("2026-11-15 03:33:51 GMT") + tabsOnly).count, 0);
   assert.equal(parseCompetitiveMatches(noDataPage).count, 0);
 });
+
+// Real saved pages from the signed-in Personal Game Data view (fixtures folder).
+test("the saved Ranked Competitive Matches page lists its competitive matches", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const html = fs.readFileSync(path.join(__dirname, "fixtures", "Steam Community __ Counter-Strike 2 __ Personal Game Data.htm"), "utf8");
+
+  assert.equal(parseCompetitiveMatches(html).count, 2);
+});
+
+test("the saved Scrimmage page with competitive-labelled matches is counted", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const html = fs.readFileSync(path.join(__dirname, "fixtures", "2Steam Community __ Counter-Strike 2 __ Personal Game Data.htm"), "utf8");
+
+  assert.equal(parseCompetitiveMatches(html).count, 2);
+});

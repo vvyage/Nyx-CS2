@@ -36,9 +36,9 @@ export interface Account {
   loginName: string | null;
   // Free text written by the user. Empty string when none.
   notes: string;
-  // Competitive unlock: true (unlocked), false (locked), null (not set). Set by hand, or to true
+  // Competitive unlock: true (unlocked), false (locked; the default). Set by hand, or to true
   // when a competitive match is found in the match history.
-  competitiveUnlocked: boolean | null;
+  competitiveUnlocked: boolean;
   // Set when the match history showed a competitive match; null otherwise.
   competitiveMatch: { checkedAt: string; tab: string; count: number } | null;
 }
@@ -192,7 +192,7 @@ export interface SahApi {
   removeAccount(id: string): Promise<Account[]>;
   setManual(id: string, expiresAtIso: string): Promise<Account[]>;
   setNotes(id: string, text: string): Promise<Account[]>;
-  setCompetitive(id: string, unlocked: boolean | null): Promise<Account[]>;
+  setCompetitive(id: string, unlocked: boolean): Promise<Account[]>;
   clearCooldown(id: string): Promise<Account[]>;
   refreshCooldown(id: string): Promise<Account[]>;
   refreshAllCooldowns(): Promise<Account[]>;
@@ -225,8 +225,9 @@ export interface SahApi {
     id: string,
     changes: Cs2Changes,
   ): Promise<{ state: Cs2State; backupId: string | null; changedCount: number }>;
-  cs2LaunchOptions(id: string): Promise<{ available: boolean; value: string; reason: string | null }>;
-  cs2SetLaunchOptions(id: string, value: string): Promise<{ value: string }>;
+  cs2LaunchOptions(id: string): Promise<{ available: boolean; value: string; reason: string | null; pending: string | null }>;
+  cs2SetLaunchOptions(id: string, value: string): Promise<{ queued: boolean; value: string }>;
+  cs2CancelLaunchOptions(id: string): Promise<{ ok: boolean }>;
   cs2Open(id: string, tab?: Cs2TabId): Promise<void>;
   cs2Close(): Promise<void>;
   onCs2Select(callback: (id: string) => void): () => void;
@@ -245,6 +246,7 @@ export interface SahApi {
   onUpdateStatus(callback: (status: UpdateStatus) => void): () => void;
   onAccountsChanged(callback: (accounts: Account[]) => void): () => void;
   onNotice(callback: (text: string) => void): () => void;
+  onLaunchChanged(callback: (steamId64: string) => void): () => void;
   getCooldownProgress(): Promise<CooldownProgress>;
   onCooldownProgress(callback: (progress: CooldownProgress) => void): () => void;
   minimizeWindow(): Promise<void>;

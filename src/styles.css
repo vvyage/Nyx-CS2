@@ -243,16 +243,50 @@ code {
   padding: 6px 20px 20px;
 }
 
+/* Status row on top, action buttons on their own row below it */
 .toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.toolbar-start {
+  display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
+  flex: none;
+  min-width: 0;
 }
 .counts {
   display: flex;
   gap: 8px;
+  flex-shrink: 0;
+}
+/* Notice shown beside the counts (not a full-width banner) */
+.toolbar-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 4px 6px 4px 12px;
+  border-radius: 999px;
+  background: rgba(42, 31, 74, 0.85);
+  border: 1px solid rgba(167, 139, 250, 0.25);
+  color: #ddd6fe;
+  font-size: 12px;
+}
+.toolbar-notice.error {
+  background: rgba(58, 27, 27, 0.9);
+  border-color: rgba(248, 113, 113, 0.3);
+  color: #fecaca;
+}
+.toolbar-notice > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .count {
   display: inline-flex;
@@ -284,8 +318,11 @@ code {
 .actions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 6px;
+}
+.actions > * {
+  flex-shrink: 0;
 }
 .icon-btn {
   width: 34px;
@@ -567,6 +604,11 @@ code {
 .mail-codes-title {
   font-weight: 600;
   font-size: 13px;
+}
+.mail-codes-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .mail-code-list {
   list-style: none;
@@ -1280,6 +1322,15 @@ p {
   gap: 8px;
   flex-wrap: wrap;
   min-height: 32px;
+}
+.launch-queued {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.launch-queued code {
+  word-break: break-all;
 }
 .launch-confirm {
   max-width: none;

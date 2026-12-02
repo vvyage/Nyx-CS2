@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Account, Cs2Binding, Cs2Setting, Cs2Settings, Cs2State, Cs2TabId } from "./types";
 import { Avatar, errorText } from "./shared";
 import { Icon } from "./Icon";
@@ -121,6 +121,8 @@ function LaunchOptionsTab({ account }: { account: Account }) {
   const [reason, setReason] = useState<string | null>(null);
   const [saved, setSaved] = useState("");
   const [value, setValue] = useState("");
+  // A save made while Steam was running, waiting to be written when Steam closes.
+  const [pending, setPending] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -139,6 +141,7 @@ function LaunchOptionsTab({ account }: { account: Account }) {
         setReason(result.reason);
         setSaved(result.value);
         setValue(result.value);
+        setPending(result.pending);
       })
       .catch((e: unknown) => {
         if (active) setError(errorText(e));
@@ -150,16 +153,62 @@ function LaunchOptionsTab({ account }: { account: Account }) {
 
   const changed = value !== saved;
 
+  // Read by the change listener below, which must see the latest values.
+  const valueRef = useRef(value);
+  const savedRef = useRef(saved);
+  valueRef.current = value;
+  savedRef.current = saved;
+
+  // Nyx writes a queued save once Steam closes, while this window may be open. Reload the value
+  // then, so the field shows what Steam has. Text the user is typing is left alone.
+  useEffect(() => {
+    return window.sah.onLaunchChanged((steamId64) => {
+      if (steamId64 !== account.steamId64) return;
+      window.sah
+        .cs2LaunchOptions(account.id)
+        .then((result) => {
+          const untouched = valueRef.current === savedRef.current;
+          setAvailable(result.available);
+          setReason(result.reason);
+          setPending(result.pending);
+          setSaved(result.value);
+          if (untouched) setValue(result.value);
+        })
+        .catch(() => undefined);
+    });
+  }, [account.id, account.steamId64]);
+
   async function writeNow() {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const result = await window.sah.cs2SetLaunchOptions(account.id, value);
-      setSaved(result.value);
-      setValue(result.value);
       setConfirming(false);
-      setNotice("Saved to Steam.");
+      if (result.queued) {
+        setPending(result.value);
+        setNotice("Steam is running. The save is queued and written when Steam closes.");
+      } else {
+        setSaved(result.value);
+        setValue(result.value);
+        setPending(null);
+        setNotice("Saved to Steam.");
+      }
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelQueued() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await window.sah.cs2CancelLaunchOptions(account.id);
+      setPending(null);
+      setNotice("Queued save cancelled.");
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -176,9 +225,22 @@ function LaunchOptionsTab({ account }: { account: Account }) {
       <section className="launch-section">
         <div>
           <h3 className="cs2-group-title">This account</h3>
-          <p className="muted small">Launch options CS2 starts with for this account. Saving replaces the value in Steam.</p>
+          <p className="muted small">
+            Launch options CS2 starts with for this account. Saving replaces the value in Steam. If Steam is
+            running, the save is queued and written when Steam closes.
+          </p>
         </div>
         {!available && <p className="muted small">{reason}</p>}
+        {pending !== null && (
+          <div className="launch-queued">
+            <span className="small">
+              Queued, not yet in Steam: <code>{pending || "(empty)"}</code>
+            </span>
+            <button className="ghost" onClick={cancelQueued} disabled={busy}>
+              Cancel queued save
+            </button>
+          </div>
+        )}
         <input
           placeholder="e.g. +fps_max 144 -novid"
           value={value}
@@ -191,12 +253,13 @@ function LaunchOptionsTab({ account }: { account: Account }) {
           {confirming ? (
             <div className="cs2-inline-confirm launch-confirm">
               <span className="small">
-                Replace this account's launch options in Steam? Steam's file is backed up first. If Steam Cloud
-                sync is on for CS2, Steam may overwrite this later.
+                Save this account's launch options? If Steam is closed, Steam's file is backed up and written now.
+                If Steam is running, the save waits until Steam closes. If Steam Cloud sync is on for CS2, Steam may
+                overwrite this later.
               </span>
               <button onClick={writeNow} disabled={busy}>
                 <Icon name="check" />
-                Replace
+                Save
               </button>
               <button className="ghost" onClick={() => setConfirming(false)} disabled={busy}>
                 Cancel
@@ -304,8 +367,7 @@ function AllAccountsLaunchOptions() {
       <div>
         <h3 className="cs2-group-title">All accounts</h3>
         <p className="muted small">
-          Keeps every account on the same launch options while Steam is closed. Accounts you add later get them too.
-          Each change is backed up first.
+          Keeps every account on the same launch options while Steam is closed. Each change is backed up first.
         </p>
       </div>
       <label className="check">
@@ -326,7 +388,7 @@ function AllAccountsLaunchOptions() {
             <span className="small">
               {on
                 ? "Set these launch options on every account now? Each account's current Steam file is kept as a backup. If Steam Cloud sync is on for CS2, Steam may overwrite this."
-                : "Stop keeping launch options in sync? Accounts keep the values they have now."}
+                : "Stop applying these launch options to all accounts? Accounts keep the values they have now."}
             </span>
             <button onClick={writeNow} disabled={busy}>
               <Icon name="check" />

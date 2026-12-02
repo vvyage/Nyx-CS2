@@ -4,8 +4,7 @@ import { displayStatus, localInputToIso } from "./status";
 import { Avatar, DetailStatus, errorText, guardNotice, signInBlock, useCooldownClock } from "./shared";
 import { Icon, type IconName } from "./Icon";
 
-const COMPETITIVE_OPTIONS: { label: string; value: boolean | null }[] = [
-  { label: "Not set", value: null },
+const COMPETITIVE_OPTIONS: { label: string; value: boolean }[] = [
   { label: "Unlocked", value: true },
   { label: "Locked", value: false },
 ];
@@ -159,7 +158,7 @@ function AccountPanel({
     }
   }
 
-  async function saveCompetitive(unlocked: boolean | null) {
+  async function saveCompetitive(unlocked: boolean) {
     if (account.competitiveUnlocked === unlocked) return;
     if (await run(() => window.sah.setCompetitive(account.id, unlocked))) setNotice("Competitive status saved.");
   }

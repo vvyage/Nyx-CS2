@@ -86,13 +86,14 @@ async function readCooldownPage(steamId64) {
   return loadAndParse(steamId64, "matchhistorycompetitive");
 }
 
-// Looks for competitive matches on the Competitive Matches tab, then on the Scrimmage tab
-// (Steam labels some matches "Competitive <map>" there too). Stops at the first tab that lists
-// one. reason is set when a page could not be read, so "no match" is not reported as a fact.
+// Looks for competitive matches on the Ranked Competitive Matches tab (matchhistorycompetitivepermap;
+// the plain "Competitive Matches" tab is empty), then on the Scrimmage tab (Steam labels some
+// matches "Competitive <map>" there too). Stops at the first tab that lists one. reason is set when
+// a page could not be read, so "no match" is not reported as a fact.
 // The caller must apply the account's saved login first.
 async function readCompetitiveMatches(steamId64) {
   const tabs = [
-    { tab: "matchhistorycompetitive", label: "Competitive Matches" },
+    { tab: "matchhistorycompetitivepermap", label: "Ranked Competitive Matches" },
     { tab: "matchhistoryscrimmage", label: "Scrimmage Matches" },
   ];
   const problems = [];

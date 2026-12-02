@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld("sah", {
   cs2ApplyToSteam: (id, changes) => ipcRenderer.invoke("cs2:applyToSteam", id, changes),
   cs2LaunchOptions: (id) => ipcRenderer.invoke("cs2:launchOptions", id),
   cs2SetLaunchOptions: (id, value) => ipcRenderer.invoke("cs2:setLaunchOptions", id, value),
+  cs2CancelLaunchOptions: (id) => ipcRenderer.invoke("cs2:cancelLaunchOptions", id),
   // Opens (or re-targets) the CS2 window across the top of the main window.
   cs2Open: (id, tab) => ipcRenderer.invoke("cs2:open", id, tab),
   cs2Close: () => ipcRenderer.invoke("cs2:close"),
@@ -96,6 +97,12 @@ contextBridge.exposeInMainWorld("sah", {
     const listener = (_event, text) => callback(text);
     ipcRenderer.on("app:notice", listener);
     return () => ipcRenderer.removeListener("app:notice", listener);
+  },
+  // Fired with a SteamID64 when Nyx writes that account's launch options while Steam is closed.
+  onLaunchChanged: (callback) => {
+    const listener = (_event, steamId64) => callback(steamId64);
+    ipcRenderer.on("cs2:launchChanged", listener);
+    return () => ipcRenderer.removeListener("cs2:launchChanged", listener);
   },
   // Fired as each account read starts and finishes. Returns an unsubscribe function.
   onCooldownProgress: (callback) => {

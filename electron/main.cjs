@@ -10,6 +10,7 @@ const signupHelper = require("./signupHelper.cjs");
 const signupUtils = require("./signupUtils.cjs");
 const cs2Config = require("./cs2Config.cjs");
 const launchOptions = require("./launchOptions.cjs");
+const pendingLaunch = require("./pendingLaunch.cjs");
 const settingsStore = require("./settings.cjs");
 const SteamUser = require("steam-user");
 const { createFreeLicenseRequester } = require("./freeLicense.cjs");
@@ -50,11 +51,13 @@ const COOLDOWN_CHECK_MS = 60 * 1000;
 // Launch options sync: first pass 20 s after launch, then every 5 minutes.
 const LAUNCH_SYNC_FIRST_MS = 20 * 1000;
 const LAUNCH_SYNC_MS = 5 * 60 * 1000;
+const LAUNCH_FLUSH_MS = 30 * 1000;
 
 // Only parsed results are stored: no HTML, passwords, cookies, or tokens.
 const storePath = () => path.join(app.getPath("userData"), "accounts.json");
 const cs2StorePath = () => path.join(app.getPath("userData"), "cs2-configs");
 const settingsPath = () => path.join(app.getPath("userData"), "settings.json");
+const pendingLaunchPath = () => path.join(app.getPath("userData"), "pending-launch-options.json");
 
 // Cooldown endings are announced only if they happen after this moment.
 const sessionStartMs = Date.now();
@@ -119,9 +122,8 @@ function loadAccounts() {
     // Accounts saved before notes existed have no field; give them an empty one.
     for (const account of parsed) {
       if (typeof account.notes !== "string") account.notes = "";
-      if (account.competitiveUnlocked !== true && account.competitiveUnlocked !== false) {
-        account.competitiveUnlocked = null;
-      }
+      // Competitive is Unlocked or Locked; accounts with no flag yet default to Locked.
+      account.competitiveUnlocked = account.competitiveUnlocked === true;
       if (!account.competitiveMatch || typeof account.competitiveMatch !== "object") {
         account.competitiveMatch = null;
       }
@@ -218,7 +220,7 @@ function newAccount(steamId64, profile) {
     notes: "",
     // true (unlocked), false (locked), or null (not set). Set by hand, or to true when a
     // competitive match is found in the match history (competitiveMatch).
-    competitiveUnlocked: null,
+    competitiveUnlocked: false,
     competitiveMatch: null,
   };
 }
@@ -620,26 +622,54 @@ function registerIpc() {
     const steamRoot = await steamClient.steamDir().catch(() => null);
     if (!steamRoot) return { available: false, value: "", reason: "Steam is not installed on this PC." };
     const file = launchOptions.localConfigPath(steamRoot, account.steamId64);
+    const pending = pendingLaunch.pendingValue(pendingLaunch.loadQueue(pendingLaunchPath()), account.steamId64);
     if (!fs.existsSync(file)) {
-      return { available: false, value: "", reason: "Steam has no config for this account on this PC. Sign in to it in Steam once." };
+      return {
+        available: false,
+        value: "",
+        reason: "Steam has no config for this account on this PC. Sign in to it in Steam once.",
+        pending,
+      };
     }
-    return { available: true, value: launchOptions.readLaunchOptions(fs.readFileSync(file, "utf8")), reason: null };
+    return {
+      available: true,
+      value: launchOptions.readLaunchOptions(fs.readFileSync(file, "utf8")),
+      reason: null,
+      pending,
+    };
   });
 
-  // Writes CS2 launch options into Steam's localconfig.vdf. Refused while Steam runs, because a
-  // running client rewrites this file. The previous file is copied to the backup folder first.
+  // Saves CS2 launch options into Steam's localconfig.vdf. While Steam runs, a running client
+  // rewrites this file, so the save is queued and written once Steam closes (see
+  // flushPendingLaunchOptions). Returns queued: true in that case. Otherwise the previous file is
+  // copied to the backup folder first and written straight away.
   ipcMain.handle("cs2:setLaunchOptions", async (_event, id, value) => {
     const account = requireAccount(loadAccounts(), requireString(id, "Account"));
     if (typeof value !== "string") throw new Error("Launch options must be text.");
     if (await steamClient.isSteamRunning()) {
-      throw new Error("Close Steam first. A running Steam can overwrite this setting.");
+      const queue = pendingLaunch.queueSave(pendingLaunch.loadQueue(pendingLaunchPath()), account.steamId64, value);
+      pendingLaunch.saveQueue(pendingLaunchPath(), queue);
+      return { queued: true, value: pendingLaunch.pendingValue(queue, account.steamId64) };
     }
     const steamRoot = await steamClient.steamDir();
     const result = writeAccountLaunchOptions(account, value, steamRoot);
     if (result.status === "no-config") {
       throw new Error("Steam has no config for this account on this PC. Sign in to it in Steam once.");
     }
-    return { value: result.value };
+    // A direct save supersedes any older queued save for this account.
+    const queue = pendingLaunch.loadQueue(pendingLaunchPath());
+    if (pendingLaunch.pendingValue(queue, account.steamId64) !== null) {
+      pendingLaunch.saveQueue(pendingLaunchPath(), pendingLaunch.dequeueSave(queue, account.steamId64));
+    }
+    return { queued: false, value: result.value };
+  });
+
+  // Drops a queued launch options save for this account, so it is not written when Steam closes.
+  ipcMain.handle("cs2:cancelLaunchOptions", async (_event, id) => {
+    const account = requireAccount(loadAccounts(), requireString(id, "Account"));
+    const queue = pendingLaunch.loadQueue(pendingLaunchPath());
+    pendingLaunch.saveQueue(pendingLaunchPath(), pendingLaunch.dequeueSave(queue, account.steamId64));
+    return { ok: true };
   });
 
   ipcMain.handle("vault:status", async () => tokenVault().status());
@@ -806,10 +836,10 @@ function registerIpc() {
     return respond(accounts);
   });
 
-  // Manual competitive unlock flag: true (unlocked), false (locked), or null (not set).
+  // Manual competitive flag: true (unlocked) or false (locked).
   ipcMain.handle("accounts:setCompetitive", async (_event, id, unlocked) => {
-    if (unlocked !== true && unlocked !== false && unlocked !== null) {
-      throw new Error("Competitive status must be unlocked, locked, or not set.");
+    if (unlocked !== true && unlocked !== false) {
+      throw new Error("Competitive status must be unlocked or locked.");
     }
     const accounts = loadAccounts();
     const account = requireAccount(accounts, id);
@@ -994,9 +1024,15 @@ async function syncLaunchOptions() {
     const steamRoot = await steamClient.steamDir().catch(() => null);
     if (!steamRoot) return 0;
     let written = 0;
+    const queue = pendingLaunch.loadQueue(pendingLaunchPath());
     for (const account of loadAccounts()) {
+      // An account with a queued save keeps that value until the queue is written.
+      if (pendingLaunch.pendingValue(queue, account.steamId64) !== null) continue;
       try {
-        if (writeAccountLaunchOptions(account, settings.launchOptionsText, steamRoot).status === "written") written += 1;
+        if (writeAccountLaunchOptions(account, settings.launchOptionsText, steamRoot).status === "written") {
+          written += 1;
+          sendToWindows("cs2:launchChanged", account.steamId64);
+        }
       } catch (error) {
         console.warn(`[launch] ${account.steamId64}: ${error.message}`);
       }
@@ -1005,6 +1041,59 @@ async function syncLaunchOptions() {
     return written;
   } finally {
     launchSyncRunning = false;
+  }
+}
+
+// Writes the launch options queued while Steam was running, once Steam is closed. An entry is
+// removed when its file is written or already matches; it stays queued when Steam has no config
+// for the account yet, and is dropped when the account has been removed. Returns how many were written.
+let launchFlushRunning = false;
+async function flushPendingLaunchOptions() {
+  if (launchFlushRunning) return 0;
+  const queue = pendingLaunch.loadQueue(pendingLaunchPath());
+  if (Object.keys(queue).length === 0) return 0;
+  launchFlushRunning = true;
+  // Entries finished in this pass, with the value that was written for each.
+  const done = new Map();
+  try {
+    if (await steamClient.isSteamRunning().catch(() => true)) return 0;
+    const steamRoot = await steamClient.steamDir().catch(() => null);
+    if (!steamRoot) return 0;
+    const accounts = loadAccounts();
+    let written = 0;
+    for (const [steamId64, entry] of Object.entries(queue)) {
+      // Steam may have been reopened while this pass was running; stop writing if so.
+      if (await steamClient.isSteamRunning().catch(() => true)) break;
+      const account = accounts.find((item) => item.steamId64 === steamId64);
+      if (!account) {
+        done.set(steamId64, entry.value);
+        continue;
+      }
+      try {
+        const result = writeAccountLaunchOptions(account, entry.value, steamRoot);
+        if (result.status === "written" || result.status === "unchanged") {
+          done.set(steamId64, entry.value);
+          if (result.status === "written") {
+            written += 1;
+            // Open CS2 windows reload this account's launch options so they show the value Steam has.
+            sendToWindows("cs2:launchChanged", account.steamId64);
+            notify("Launch options saved", `${account.name || account.steamId64}: queued options were written now that Steam is closed.`);
+          }
+        }
+      } catch (error) {
+        console.warn(`[launch] queued save for ${steamId64} failed: ${error.message}`);
+      }
+    }
+    // Re-read before saving, so a save queued during this pass is kept. Only an entry still holding
+    // the value that was written is removed.
+    let fresh = pendingLaunch.loadQueue(pendingLaunchPath());
+    for (const [steamId64, value] of done) {
+      if (pendingLaunch.pendingValue(fresh, steamId64) === value) fresh = pendingLaunch.dequeueSave(fresh, steamId64);
+    }
+    pendingLaunch.saveQueue(pendingLaunchPath(), fresh);
+    return written;
+  } finally {
+    launchFlushRunning = false;
   }
 }
 
@@ -1147,9 +1236,24 @@ function setMainBoxed(boxed) {
   const bounds = mainWindow.getBounds();
   const width = boxed ? BOX_WIDTH : MAIN_WIDTH;
   const height = boxed ? BOX_HEIGHT : mainHeight();
-  const x = Math.round(bounds.x + (bounds.width - width) / 2);
-  const y = Math.round(bounds.y + (bounds.height - height) / 2);
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const x = clamp(Math.round(bounds.x + (bounds.width - width) / 2), area.x, area.x + area.width - width);
+  const y = clamp(Math.round(bounds.y + (bounds.height - height) / 2), area.y, area.y + area.height - height);
   mainWindow.setBounds({ x, y, width, height });
+}
+
+// Centres a window in the primary display's work area (the screen minus the taskbar), so its
+// bottom edge does not sit under the taskbar. Window.center() centres on the whole screen instead.
+function centreInWorkArea(win, width, height) {
+  const area = screen.getPrimaryDisplay().workArea;
+  const w = Math.min(width, area.width);
+  const h = Math.min(height, area.height);
+  win.setBounds({
+    x: area.x + Math.round((area.width - w) / 2),
+    y: area.y + Math.round((area.height - h) / 2),
+    width: w,
+    height: h,
+  });
 }
 
 function createWindow() {
@@ -1160,7 +1264,7 @@ function createWindow() {
     webPreferences: webPreferences(),
   });
   applyWindowIcon(mainWindow);
-  mainWindow.center();
+  centreInWorkArea(mainWindow, MAIN_WIDTH, mainHeight());
   // The account panel follows the main window while it is dragged.
   mainWindow.on("move", placePanel);
   // Closing fades the window out in the main process; the real close follows it.
@@ -1413,6 +1517,7 @@ app.whenReady().then(() => {
   // Launch options: a first pass shortly after launch, then every few minutes while Steam is closed.
   setTimeout(() => syncLaunchOptions().catch(() => {}), LAUNCH_SYNC_FIRST_MS);
   setInterval(() => syncLaunchOptions().catch(() => {}), LAUNCH_SYNC_MS);
+  setInterval(() => flushPendingLaunchOptions().catch(() => {}), LAUNCH_FLUSH_MS);
   updater.start();
 });
 
