@@ -17,7 +17,7 @@ function randomFrom(chars, length) {
 
 // Steam account names use letters, digits, and underscores (3 to 32 characters).
 function generateUsername() {
-  return `Nyx_${randomFrom(USERNAME_CHARS, 10)}`;
+  return `nyx_${randomFrom(USERNAME_CHARS, 10)}`;
 }
 
 // A random password that has a lowercase letter, an uppercase letter, and a digit.

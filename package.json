@@ -52,6 +52,8 @@
       "adm-zip": "^0.6.1"
     },
     "protobufjs": "^7.6.6",
+    "tar": "^8.1.2",
+    "cross-spawn": "^7.1.2",
     "app-builder-lib": {
       "minimatch": "^11.0.1"
     }

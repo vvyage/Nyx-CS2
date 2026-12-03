@@ -77,7 +77,8 @@ function AccountPanel({
   // True when the fields were filled with the login generated during signup.
   const [fromSignup, setFromSignup] = useState(false);
 
-  // Fills the form with the signup's generated login, if this account was just created.
+  // Fills the form with the signup's generated login, if this account was just created. The
+  // fields show as saved values; the pencil buttons open them for editing.
   useEffect(() => {
     window.sah
       .getLoginDraft(account.id)
@@ -86,8 +87,8 @@ function AccountPanel({
         setLoginName(draft.accountName);
         setLoginPassword(draft.password);
         setFromSignup(true);
-        setEditingName(true);
-        setEditingPassword(true);
+        setEditingName(false);
+        setEditingPassword(false);
       })
       .catch(() => undefined);
   }, [account.id]);

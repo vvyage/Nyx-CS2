@@ -48,10 +48,9 @@ const AUTO_REFRESH_MS = 30 * 60 * 1000;
 const AUTO_REFRESH_FIRST_MS = 5 * 1000;
 const ACTIVE_POLL_MS = 10 * 1000;
 const COOLDOWN_CHECK_MS = 60 * 1000;
-// Launch options sync: first pass 20 s after launch, then every 5 minutes.
-const LAUNCH_SYNC_FIRST_MS = 20 * 1000;
-const LAUNCH_SYNC_MS = 5 * 60 * 1000;
-const LAUNCH_FLUSH_MS = 30 * 1000;
+// Checked often so a queued save is written soon after Steam closes. Each check is one cheap
+// tasklist call, and the check returns early when nothing is queued.
+const LAUNCH_FLUSH_MS = 5 * 1000;
 
 // Only parsed results are stored: no HTML, passwords, cookies, or tokens.
 const storePath = () => path.join(app.getPath("userData"), "accounts.json");
@@ -495,7 +494,6 @@ function registerIpc() {
     const profile = await lookupProfile(steamId64);
     accounts.push(newAccount(steamId64, profile));
     saveAccounts(accounts);
-    syncLaunchOptions().catch(() => {});
     return respond(accounts);
   });
 
@@ -529,7 +527,6 @@ function registerIpc() {
       const updated = await refreshProfiles(accounts);
       setProgressPhase("Saving accounts");
       saveAccounts(accounts);
-      syncLaunchOptions().catch(() => {});
       addProgressLog(`Sync complete: ${updated} of ${accounts.length} profiles updated`);
       return respond(accounts);
     } finally {
@@ -757,7 +754,10 @@ function registerIpc() {
         const created = newAccount(result.steamId64, await lookupProfile(result.steamId64));
         accounts.push(created);
         saveAccounts(accounts);
-        syncLaunchOptions().catch(() => {});
+        // Only accounts created by signup get the saved launch options automatically.
+        if (pendingSignupLogin && pendingSignupLogin.pendingId === input.pendingId) {
+          queueNewAccountLaunchOptions(created.steamId64);
+        }
         targetId = created.id;
         message = "Account added and login saved.";
       }
@@ -974,10 +974,6 @@ function registerIpc() {
     if (notifyKeys.some((key) => safe[key] === true && !before[key])) {
       notify("Notifications are now active", "Nyx will show a Windows notice for the alerts you have turned on.");
     }
-    // Applies the launch options straight away when they are on (Steam closed) and the text changed or was just switched on.
-    if (saved.autoLaunchOptions && (!before.autoLaunchOptions || saved.launchOptionsText !== before.launchOptionsText)) {
-      syncLaunchOptions().catch((error) => console.warn(`[launch] ${error.message}`));
-    }
     return saved;
   });
 
@@ -1009,39 +1005,13 @@ function writeAccountLaunchOptions(account, value, steamRoot) {
   return { status: "written", value: launchOptions.readLaunchOptions(updated) };
 }
 
-// Keeps every account's CS2 launch options at the saved text while Steam is closed. Runs when the
-// setting changes, when an account is added, at launch, and on a timer, so accounts added while
-// Steam was open, or not yet signed in on this PC, are picked up later. Returns how many were written.
-let launchSyncRunning = false;
-async function syncLaunchOptions() {
+// Queues the saved launch options for an account created by signup. The queue writes them once
+// Steam is closed and Steam has a config for the account, and keeps retrying until then.
+function queueNewAccountLaunchOptions(steamId64) {
   const settings = settingsStore.loadSettings(settingsPath());
-  if (!settings.autoLaunchOptions || !settings.launchOptionsText) return 0;
-  if (launchSyncRunning) return 0;
-  launchSyncRunning = true;
-  try {
-    // A running Steam rewrites this file, so nothing is written until it is closed.
-    if (await steamClient.isSteamRunning().catch(() => true)) return 0;
-    const steamRoot = await steamClient.steamDir().catch(() => null);
-    if (!steamRoot) return 0;
-    let written = 0;
-    const queue = pendingLaunch.loadQueue(pendingLaunchPath());
-    for (const account of loadAccounts()) {
-      // An account with a queued save keeps that value until the queue is written.
-      if (pendingLaunch.pendingValue(queue, account.steamId64) !== null) continue;
-      try {
-        if (writeAccountLaunchOptions(account, settings.launchOptionsText, steamRoot).status === "written") {
-          written += 1;
-          sendToWindows("cs2:launchChanged", account.steamId64);
-        }
-      } catch (error) {
-        console.warn(`[launch] ${account.steamId64}: ${error.message}`);
-      }
-    }
-    if (written > 0) console.log(`[launch] launch options applied to ${written} account(s)`);
-    return written;
-  } finally {
-    launchSyncRunning = false;
-  }
+  if (!settings.autoLaunchOptions || !settings.launchOptionsText) return;
+  const queue = pendingLaunch.queueSave(pendingLaunch.loadQueue(pendingLaunchPath()), steamId64, settings.launchOptionsText);
+  pendingLaunch.saveQueue(pendingLaunchPath(), queue);
 }
 
 // Writes the launch options queued while Steam was running, once Steam is closed. An entry is
@@ -1077,7 +1047,6 @@ async function flushPendingLaunchOptions() {
             written += 1;
             // Open CS2 windows reload this account's launch options so they show the value Steam has.
             sendToWindows("cs2:launchChanged", account.steamId64);
-            notify("Launch options saved", `${account.name || account.steamId64}: queued options were written now that Steam is closed.`);
           }
         }
       } catch (error) {
@@ -1514,9 +1483,6 @@ app.whenReady().then(() => {
   }, ACTIVE_POLL_MS);
   setInterval(() => refreshCooldowns().catch(() => {}), AUTO_REFRESH_MS);
   setInterval(checkCooldownEndings, COOLDOWN_CHECK_MS);
-  // Launch options: a first pass shortly after launch, then every few minutes while Steam is closed.
-  setTimeout(() => syncLaunchOptions().catch(() => {}), LAUNCH_SYNC_FIRST_MS);
-  setInterval(() => syncLaunchOptions().catch(() => {}), LAUNCH_SYNC_MS);
   setInterval(() => flushPendingLaunchOptions().catch(() => {}), LAUNCH_FLUSH_MS);
   updater.start();
 });

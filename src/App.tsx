@@ -115,7 +115,7 @@ function Dashboard() {
   const [cs2MenuId, setCs2MenuId] = useState<string | null>(null);
   // Add-account card: closed by default, with a sign-in tab and a create tab.
   const [addOpen, setAddOpen] = useState(false);
-  const [notifyOpen, setNotifyOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   // Mail codes section: Steam Guard codes from the saved mailbox, read on open and on demand.
   const [mailCodesOpen, setMailCodesOpen] = useState(false);
   const [mailCodes, setMailCodes] = useState<{ codes: MailGuardCode[]; checkedAt: number } | null>(null);
@@ -375,11 +375,9 @@ function Dashboard() {
   }
 
   // Reads the Steam Guard codes from the saved mailbox. Shows an error banner if the mailbox fails.
-  function toggleClock24() {
-    setClock24((on) => {
-      localStorage.setItem(CLOCK24_KEY, on ? "0" : "1");
-      return !on;
-    });
+  function setClock(on: boolean) {
+    localStorage.setItem(CLOCK24_KEY, on ? "1" : "0");
+    setClock24(on);
   }
 
   async function loadMailCodes() {
@@ -593,29 +591,6 @@ function Dashboard() {
         </div>
         <div className="actions">
           <UpdateButton onError={setError} />
-          {savedMail && (
-            <button
-              className={`icon-btn labelled${mailCodesOpen ? " active" : ""}`}
-              title="Steam Guard codes from the saved mailbox"
-              aria-label="Mail codes"
-              onClick={toggleMailCodes}
-            >
-              <Icon name="mail" />
-              <span>Mail codes</span>
-            </button>
-          )}
-          <button
-            className={`icon-btn labelled${notifyOpen ? " active" : ""}`}
-            title="Notifications"
-            aria-label="Notifications"
-            onClick={() => {
-              setNotifyOpen((open) => !open);
-              if (!settings) window.sah.getSettings().then(setSettings).catch(() => undefined);
-            }}
-          >
-            <Icon name="bell" />
-            <span>Notifications</span>
-          </button>
           <button
             className={`icon-btn labelled${refreshing ? " spin" : ""}`}
             title={refreshing ? checkingLabel : "Refresh cooldowns"}
@@ -636,6 +611,17 @@ function Dashboard() {
             <Icon name="download" />
             <span>Sync from Steam</span>
           </button>
+          {savedMail && (
+            <button
+              className={`icon-btn labelled${mailCodesOpen ? " active" : ""}`}
+              title="Steam Guard codes from the saved mailbox"
+              aria-label="Mail codes"
+              onClick={toggleMailCodes}
+            >
+              <Icon name="mail" />
+              <span>Mail codes</span>
+            </button>
+          )}
           <button
             className={`icon-btn labelled${addOpen ? " active" : ""}`}
             title="Add account"
@@ -644,6 +630,18 @@ function Dashboard() {
           >
             <Icon name="userPlus" />
             <span>Add account</span>
+          </button>
+          <button
+            className={`icon-btn labelled settings-btn${settingsOpen ? " active" : ""}`}
+            title="Settings"
+            aria-label="Settings"
+            onClick={() => {
+              setSettingsOpen((open) => !open);
+              if (!settings) window.sah.getSettings().then(setSettings).catch(() => undefined);
+            }}
+          >
+            <Icon name="settings" />
+            <span>Settings</span>
           </button>
         </div>
       </div>
@@ -675,9 +673,18 @@ function Dashboard() {
         </div>
       )}
 
-      {notifyOpen && (
-        <section className="add-card" aria-label="Notifications">
-          <p className="muted small">Windows notifications. Both are off until you turn them on.</p>
+      {settingsOpen && (
+        <section className="add-card" aria-label="Settings">
+          <span className="settings-title">Time format</span>
+          <div className="seg settings-seg" role="group" aria-label="Time format">
+            <button className={!clock24 ? "on" : ""} aria-pressed={!clock24} onClick={() => setClock(false)}>
+              12h
+            </button>
+            <button className={clock24 ? "on" : ""} aria-pressed={clock24} onClick={() => setClock(true)}>
+              24h
+            </button>
+          </div>
+          <span className="settings-title">Windows Notifications</span>
           <label className="check">
             <input
               type="checkbox"
@@ -704,14 +711,6 @@ function Dashboard() {
           <div className="mail-codes-head">
             <span className="mail-codes-title">Latest Steam Guard codes, last 24 hours</span>
             <div className="mail-codes-actions">
-              <button
-                className={`icon-btn labelled${clock24 ? " active" : ""}`}
-                title="Show times in 24-hour format"
-                aria-pressed={clock24}
-                onClick={toggleClock24}
-              >
-                <span>24-hour time</span>
-              </button>
               <button
                 className={`icon-btn labelled${mailCodesBusy ? " spin" : ""}`}
                 title="Check the mailbox again"

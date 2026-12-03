@@ -350,7 +350,7 @@ function AllAccountsLaunchOptions() {
       setConfirming(false);
       setNotice(
         saved.autoLaunchOptions
-          ? "Saved. Nyx applies it to each account while Steam is closed, and checks every 5 minutes."
+          ? "Saved. New accounts get these options once Steam is closed."
           : "Saved.",
       );
     } catch (e) {
@@ -365,14 +365,15 @@ function AllAccountsLaunchOptions() {
   return (
     <section className="launch-section">
       <div>
-        <h3 className="cs2-group-title">All accounts</h3>
+        <h3 className="cs2-group-title">New accounts</h3>
         <p className="muted small">
-          Keeps every account on the same launch options while Steam is closed. Each change is backed up first.
+          Accounts you create with Nyx's signup get these launch options once Steam is closed. Existing accounts are
+          not changed.
         </p>
       </div>
       <label className="check">
         <input type="checkbox" checked={on} disabled={busy || confirming} onChange={(e) => setOn(e.target.checked)} />
-        Keep all accounts on these launch options
+        Apply these launch options to new accounts
       </label>
       <input
         placeholder="e.g. +fps_max 144 -novid"
@@ -387,8 +388,8 @@ function AllAccountsLaunchOptions() {
           <div className="cs2-inline-confirm launch-confirm">
             <span className="small">
               {on
-                ? "Set these launch options on every account now? Each account's current Steam file is kept as a backup. If Steam Cloud sync is on for CS2, Steam may overwrite this."
-                : "Stop applying these launch options to all accounts? Accounts keep the values they have now."}
+                ? "Apply these launch options to new accounts from now on? Existing accounts are not changed."
+                : "Stop applying these launch options to new accounts?"}
             </span>
             <button onClick={writeNow} disabled={busy}>
               <Icon name="check" />
@@ -401,7 +402,7 @@ function AllAccountsLaunchOptions() {
         ) : (
           <>
             <button onClick={askToSave} disabled={busy || !changed}>
-              Save for all accounts
+              Save
             </button>
             {changed && (
               <button className="ghost" onClick={revert} disabled={busy}>

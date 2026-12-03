@@ -601,6 +601,17 @@ code {
   justify-content: space-between;
   gap: 10px;
 }
+.settings-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+.settings-seg {
+  align-self: flex-start;
+}
+/* Settings sits at the far right of the action row */
+.actions .settings-btn {
+  margin-left: auto;
+}
 .mail-codes-title {
   font-weight: 600;
   font-size: 13px;

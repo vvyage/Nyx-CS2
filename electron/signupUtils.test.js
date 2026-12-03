@@ -5,7 +5,7 @@ const utils = require("./signupUtils.cjs");
 test("generated usernames are valid Steam account names", () => {
   for (let i = 0; i < 50; i++) {
     const name = utils.generateUsername();
-    assert.match(name, /^Nyx_[a-z0-9]{10}$/);
+    assert.match(name, /^nyx_[a-z0-9]{10}$/);
   }
 });
 
