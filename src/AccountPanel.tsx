@@ -148,7 +148,9 @@ function AccountPanel({
   async function run(action: () => Promise<Account[]>): Promise<boolean> {
     setBusy(true);
     try {
+      // Clear the previous result so an old "Notes saved." is not left up after an action with no notice.
       setError(null);
+      setNotice(null);
       onAccounts(await action());
       return true;
     } catch (e) {

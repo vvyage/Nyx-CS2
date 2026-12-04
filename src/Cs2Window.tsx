@@ -173,6 +173,8 @@ function LaunchOptionsTab({ account }: { account: Account }) {
           setPending(result.pending);
           setSaved(result.value);
           if (untouched) setValue(result.value);
+          // The queue has been written, so the "queued" notice is out of date.
+          if (result.pending === null) setNotice(null);
         })
         .catch(() => undefined);
     });
