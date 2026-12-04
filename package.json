@@ -1,6 +1,6 @@
 {
   "name": "nyx",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "Windows-local tracker for CS2 matchmaking cooldowns",
   "author": "Nyx",
