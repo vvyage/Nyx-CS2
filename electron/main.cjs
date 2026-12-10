@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, Notification, nativeImage, screen } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, Notification, nativeImage, powerMonitor, screen, session, shell } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
@@ -12,6 +12,7 @@ const cs2Config = require("./cs2Config.cjs");
 const launchOptions = require("./launchOptions.cjs");
 const pendingLaunch = require("./pendingLaunch.cjs");
 const settingsStore = require("./settings.cjs");
+const { writeFileAtomic } = require("./atomicFile.cjs");
 const SteamUser = require("steam-user");
 const { createFreeLicenseRequester } = require("./freeLicense.cjs");
 const { findEndedCooldowns } = require("./notifyRules.cjs");
@@ -22,7 +23,64 @@ const { createUpdater } = require("./updater.cjs");
 
 // Keep the data folder the same in dev and packaged builds. Packaged builds would
 // otherwise use productName ("Nyx") and miss existing accounts and vault.
-app.setPath("userData", path.join(app.getPath("appData"), "steam-account-helper"));
+const DEFAULT_DATA_DIR = path.join(app.getPath("appData"), "steam-account-helper");
+// A small pointer file in the default folder says where the data lives after a move. It is read
+// here, before userData is set, and is never moved itself.
+const DATA_LOCATION_FILE = path.join(DEFAULT_DATA_DIR, "data-location.json");
+
+// Returns the folder saved by moveDataFolder, or null to use the default. A missing folder (for
+// example a drive that is not connected) falls back to the default; the pointer file is kept.
+function savedDataFolder() {
+  let dir;
+  try {
+    dir = JSON.parse(fs.readFileSync(DATA_LOCATION_FILE, "utf8")).dir;
+  } catch {
+    return null;
+  }
+  if (typeof dir !== "string" || !path.isAbsolute(dir)) return null;
+  if (!fs.existsSync(dir)) {
+    console.error("[data] the saved data folder is missing; using the default folder until it is back");
+    return null;
+  }
+  return dir;
+}
+app.setPath("userData", savedDataFolder() ?? DEFAULT_DATA_DIR);
+
+// Files copied when the data folder moves. The old copies are left in place as a backup.
+const DATA_FILES = ["vault.json", "accounts.json", "settings.json", "pending-launch-options.json"];
+
+// Copies Nyx's data to target, saves target as the data folder, and restarts. Every step is
+// synchronous, so no timer can write to the old folder in the middle of the copy. Refuses a target
+// that already holds Nyx data, so an existing vault is never overwritten.
+function moveDataFolder(target) {
+  const from = path.resolve(app.getPath("userData"));
+  const to = path.resolve(target);
+  if (!path.isAbsolute(to)) throw new Error("Choose a full folder path.");
+  if (to === from) throw new Error("That is already the data folder.");
+  const inside = path.relative(from, to);
+  if (inside && !inside.startsWith("..") && !path.isAbsolute(inside)) {
+    throw new Error("Choose a folder outside the current data folder.");
+  }
+  fs.mkdirSync(to, { recursive: true });
+  if (DATA_FILES.some((name) => fs.existsSync(path.join(to, name))) || fs.existsSync(path.join(to, "cs2-configs"))) {
+    throw new Error("That folder already holds Nyx data. Choose an empty folder.");
+  }
+  // Probe the folder before copying anything: a read-only folder fails here, not halfway through.
+  const probe = path.join(to, `.nyx-write-test-${process.pid}`);
+  fs.writeFileSync(probe, "");
+  fs.rmSync(probe, { force: true });
+
+  for (const name of DATA_FILES) {
+    const source = path.join(from, name);
+    if (fs.existsSync(source)) fs.copyFileSync(source, path.join(to, name));
+  }
+  const configs = path.join(from, "cs2-configs");
+  if (fs.existsSync(configs)) fs.cpSync(configs, path.join(to, "cs2-configs"), { recursive: true });
+
+  writeFileAtomic(DATA_LOCATION_FILE, JSON.stringify({ dir: to }, null, 2));
+  app.relaunch();
+  app.exit(0);
+}
 
 // Only one Nyx runs at a time. The lock is scoped to userData, so it must be taken after the
 // line above. A second launch (for example from a shortcut) exits at once and brings the first
@@ -31,6 +89,33 @@ if (!app.requestSingleInstanceLock()) {
   app.exit(0);
 }
 app.on("second-instance", () => focusMainWindow());
+
+// Hardening for every window and session Nyx creates.
+// Pages may use only Steam's own sites; no browser permission (camera, notifications, etc.)
+// is granted; pop-ups are never opened.
+const STEAM_HOSTS = ["steampowered.com", "steamcommunity.com"];
+function isAllowedNavigation(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === "file:") return true;
+  if (parsed.protocol !== "https:") return false;
+  return STEAM_HOSTS.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`));
+}
+function denyPermissions(ses) {
+  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+}
+app.on("session-created", denyPermissions);
+app.on("web-contents-created", (_event, contents) => {
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-navigate", (event, url) => {
+    if (!isAllowedNavigation(url)) event.preventDefault();
+  });
+});
 
 // The vault path depends on userData, which is only known once Electron is ready.
 let tokenVaultInstance = null;
@@ -114,28 +199,44 @@ async function cs2Summary(account) {
   return { available, snapshots: cs2Config.listSnapshots(cs2StorePath(), account.steamId64) };
 }
 
-function loadAccounts() {
+// Copies an unreadable accounts.json aside. The copy is made before the next save can replace
+// the file with an empty list, so the account data is never lost silently.
+function backupCorruptAccounts() {
   try {
-    const parsed = JSON.parse(fs.readFileSync(storePath(), "utf8"));
-    if (!Array.isArray(parsed)) return [];
-    // Accounts saved before notes existed have no field; give them an empty one.
-    for (const account of parsed) {
-      if (typeof account.notes !== "string") account.notes = "";
-      // Competitive is Unlocked or Locked; accounts with no flag yet default to Locked.
-      account.competitiveUnlocked = account.competitiveUnlocked === true;
-      if (!account.competitiveMatch || typeof account.competitiveMatch !== "object") {
-        account.competitiveMatch = null;
-      }
-    }
-    return parsed;
+    fs.copyFileSync(storePath(), `${storePath()}.corrupt`);
+    console.error("[accounts] accounts.json could not be read; a copy was kept as accounts.json.corrupt");
   } catch {
-    return [];
+    // No file to copy (first run) or the copy failed; nothing else to do here.
   }
 }
 
+function loadAccounts() {
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(storePath(), "utf8"));
+  } catch (error) {
+    // A missing file is a first run; anything else is unreadable.
+    if (error.code !== "ENOENT") backupCorruptAccounts();
+    return [];
+  }
+  if (!Array.isArray(parsed)) {
+    backupCorruptAccounts();
+    return [];
+  }
+  // Accounts saved before notes existed have no field; give them an empty one.
+  for (const account of parsed) {
+    if (typeof account.notes !== "string") account.notes = "";
+    // Competitive is Unlocked or Locked; accounts with no flag yet default to Locked.
+    account.competitiveUnlocked = account.competitiveUnlocked === true;
+    if (!account.competitiveMatch || typeof account.competitiveMatch !== "object") {
+      account.competitiveMatch = null;
+    }
+  }
+  return parsed;
+}
+
 function saveAccounts(accounts) {
-  fs.mkdirSync(path.dirname(storePath()), { recursive: true });
-  fs.writeFileSync(storePath(), JSON.stringify(accounts, null, 2), "utf8");
+  writeFileAtomic(storePath(), JSON.stringify(accounts, null, 2));
 }
 
 // Adds Steam's local view (persona name, login name, remembered flag) to each account.
@@ -153,9 +254,12 @@ async function viewAccounts(accounts) {
   } catch {
     activeId = null;
   }
+  // One vault read for the whole list (empty when locked).
+  const vaultInfo = tokenVault().accountSummaries();
   return Promise.all(
     accounts.map(async (account) => {
       const steam = remembered.find((user) => user.steamId64 === account.steamId64) || null;
+      const info = vaultInfo.get(account.steamId64) || null;
       return {
         ...account,
         // True when Steam is running and currently signed in as this account.
@@ -171,10 +275,10 @@ async function viewAccounts(accounts) {
         // True when a refresh token for this account is stored in the vault.
         loginSaved: account.tokenSaved === true,
         // The Steam login name saved with the login. Used when Steam does not list the account here.
-        loginName: tokenVault().isUnlocked() ? tokenVault().getAccountName(account.steamId64) : null,
+        loginName: info ? info.accountName : null,
         // True when a password is stored in the vault. Accounts saved before passwords were
         // kept have none until Save login runs again.
-        passwordSaved: tokenVault().isUnlocked() && tokenVault().getPassword(account.steamId64) !== null,
+        passwordSaved: info ? info.hasPassword : false,
       };
     }),
   );
@@ -454,6 +558,42 @@ function refreshCooldowns(onlyId = null) {
   return refreshRunning;
 }
 
+// Locks the vault: drops the key, cancels pending sign-ins and signups, closes the panel and
+// CS2 window, and tells the renderer to show the unlock screen. Safe to call when already locked.
+function lockVault(reason) {
+  const wasUnlocked = tokenVault().isUnlocked();
+  steamAuth.cancelAllPending();
+  signupHelper.cancel();
+  closePanel();
+  closeCs2();
+  tokenVault().lock();
+  loginDrafts.clear();
+  pendingSignupLogin = null;
+  pendingLogins.clear();
+  clearIdleTimer();
+  if (wasUnlocked) {
+    console.info(`[vault] locked (${reason})`);
+    sendToWindows("vault:locked", reason);
+  }
+  return tokenVault().status();
+}
+
+// Idle auto-lock. Any reported user input restarts the countdown; when it runs out, the
+// vault locks. The timer only runs while the vault is unlocked.
+const IDLE_LOCK_MS = 15 * 60 * 1000;
+let idleTimer = null;
+
+function clearIdleTimer() {
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = null;
+}
+
+function noteActivity() {
+  if (!tokenVault().isUnlocked()) return;
+  clearIdleTimer();
+  idleTimer = setTimeout(() => lockVault("idle"), IDLE_LOCK_MS);
+}
+
 function notifyRenderer() {
   respond(loadAccounts())
     .then((accounts) => sendToWindows("accounts:changed", accounts))
@@ -675,29 +815,28 @@ function registerIpc() {
   // must not keep it.
   ipcMain.handle("vault:setup", async (_event, password) => {
     const result = await tokenVault().setup(requireString(password, "Master password", 200));
+    noteActivity();
     return { recoveryCode: result.recoveryCode, status: tokenVault().status() };
   });
 
   ipcMain.handle("vault:unlock", async (_event, password) => {
     await tokenVault().unlock(requireString(password, "Master password", 200));
+    noteActivity();
     return tokenVault().status();
   });
 
   ipcMain.handle("vault:unlockRecovery", async (_event, code) => {
     await tokenVault().unlockWithRecovery(requireString(code, "Recovery code", 80));
+    noteActivity();
     return tokenVault().status();
   });
 
-  ipcMain.handle("vault:lock", async () => {
-    steamAuth.cancelAllPending();
-    signupHelper.cancel();
-    closePanel();
-    closeCs2();
-    tokenVault().lock();
-    loginDrafts.clear();
-    pendingSignupLogin = null;
-    pendingLogins.clear();
-    return tokenVault().status();
+  ipcMain.handle("vault:lock", async () => lockVault("manual"));
+
+  // The renderer reports user input so the idle timer can tell the app is in use.
+  ipcMain.handle("vault:activity", () => {
+    noteActivity();
+    return true;
   });
 
   // Starts a Steam sign-in for one account. The password is used once and dropped.
@@ -978,6 +1117,24 @@ function registerIpc() {
   });
 
   ipcMain.handle("app:version", () => app.getVersion());
+
+  // Data folder: where vault, accounts, settings, and CS2 snapshots live. Moving it restarts Nyx.
+  ipcMain.handle("data:get", () => ({ dir: app.getPath("userData"), isDefault: path.resolve(app.getPath("userData")) === path.resolve(DEFAULT_DATA_DIR) }));
+  ipcMain.handle("data:choose", async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: "Choose a folder for Nyx data",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  });
+  ipcMain.handle("data:move", (_event, target) => {
+    moveDataFolder(requireString(target, "Folder", 1000));
+    return { ok: true };
+  });
+  ipcMain.handle("data:open", async () => {
+    const problem = await shell.openPath(app.getPath("userData"));
+    if (problem) throw new Error(problem);
+  });
   ipcMain.handle("update:status", async () => updater.getStatus());
   ipcMain.handle("update:download", async () => updater.download());
   ipcMain.handle("update:install", async () => {
@@ -1462,9 +1619,17 @@ registerNotificationIdentity();
 app.whenReady().then(() => {
   // Removes the File / Edit / View / Window menu bar.
   Menu.setApplicationMenu(null);
+  denyPermissions(session.defaultSession);
   registerIpc();
   registerWindowControls();
   createWindow();
+  // Lock when the screen locks or the PC sleeps, not only on quit.
+  powerMonitor.on("lock-screen", () => lockVault("screen locked"));
+  powerMonitor.on("suspend", () => lockVault("suspend"));
+  // Clears the Steam cookies that older versions left on disk for each account.
+  cooldownFetcher
+    .clearLegacySessions(loadAccounts().map((account) => account.steamId64))
+    .catch((error) => console.warn(`[cooldowns] legacy session cleanup failed: ${error.message}`));
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();

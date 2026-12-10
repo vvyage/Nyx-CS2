@@ -185,7 +185,16 @@ export interface Cs2Changes {
   bindings?: Record<string, string>;
 }
 
+export interface DataFolderInfo {
+  dir: string;
+  isDefault: boolean;
+}
+
 export interface SahApi {
+  getDataFolder(): Promise<DataFolderInfo>;
+  chooseDataFolder(): Promise<string | null>;
+  moveDataFolder(dir: string): Promise<void>;
+  openDataFolder(): Promise<void>;
   listAccounts(): Promise<Account[]>;
   addAccount(input: { steamId64: string }): Promise<Account[]>;
   importRemembered(): Promise<Account[]>;
@@ -202,6 +211,8 @@ export interface SahApi {
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultUnlockRecovery(code: string): Promise<VaultStatus>;
   vaultLock(): Promise<VaultStatus>;
+  reportActivity(): Promise<boolean>;
+  onVaultLocked(callback: (reason: string) => void): () => void;
   // accountId is omitted when the sign-in adds a new account.
   loginStart(input: { accountId?: string; accountName: string; password: string }): Promise<LoginStart>;
   loginCode(input: { pendingId: string; code: string }): Promise<{ ok: true }>;

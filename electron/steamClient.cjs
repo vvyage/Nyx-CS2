@@ -95,8 +95,8 @@ function parseActiveUser(stdout) {
   return (accountId + STEAMID64_BASE).toString();
 }
 
+// Reads only the registry: parseActiveUser already requires Steam's pid, so no process list is needed.
 async function activeSteamId64() {
-  if (!(await isSteamRunning())) return null;
   const { ok, stdout } = await run("reg", ["query", `${REG_KEY}\\ActiveProcess`]);
   if (!ok) return null;
   return parseActiveUser(stdout);

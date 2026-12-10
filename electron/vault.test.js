@@ -67,5 +67,6 @@ test("locked session refuses to read", async () => {
 });
 
 test("short master password is refused", async () => {
-  await assert.rejects(vault.createVault("short"), /at least 10/);
+  await assert.rejects(vault.createVault("eleven char"), /at least 12/);
+  await assert.rejects(vault.createVault("short"), /at least 12/);
 });

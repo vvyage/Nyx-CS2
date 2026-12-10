@@ -89,6 +89,7 @@ test("normalizeMailConfig rejects bad host, port, or missing fields", () => {
   assert.throws(() => utils.normalizeMailConfig({ host: "imap.x.com", port: 70000, user: "me", password: "pw" }), /port/);
   assert.throws(() => utils.normalizeMailConfig({ host: "imap.x.com", user: "", password: "pw" }), /login/);
   assert.throws(() => utils.normalizeMailConfig({ host: "imap.x.com", user: "me", password: "" }), /password/);
+  assert.throws(() => utils.normalizeMailConfig({ host: "imap.x.com", port: 143, user: "me", password: "pw" }), /993/);
 });
 
 test("extractVerificationCode finds a 5-character Steam code", () => {

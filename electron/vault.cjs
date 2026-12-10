@@ -15,6 +15,8 @@ const crypto = require("node:crypto");
 const VERSION = 1;
 const SCRYPT = { N: 2 ** 17, r: 8, p: 1, maxmem: 256 * 1024 * 1024 };
 const KEY_LEN = 32;
+// Applies to new vaults and password changes only. Existing vaults still unlock with any password.
+const MIN_PASSWORD_LENGTH = 12;
 const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O/1/I
 
 function scryptKey(secret, salt) {
@@ -159,8 +161,8 @@ function checkFile(file) {
 }
 
 function requirePassword(password) {
-  if (typeof password !== "string" || password.length < 10) {
-    throw new Error("Master password must be at least 10 characters.");
+  if (typeof password !== "string" || password.length < MIN_PASSWORD_LENGTH) {
+    throw new Error(`Master password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
   }
 }
 

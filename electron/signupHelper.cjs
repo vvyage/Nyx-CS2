@@ -286,7 +286,8 @@ async function withMailbox(mail, work) {
   const client = new ImapFlow({
     host: mail.host,
     port: mail.port,
-    secure: mail.port !== 143,
+    // Always TLS (implicit). Plain IMAP is refused when the settings are saved.
+    secure: true,
     auth: { user: mail.user, pass: mail.password },
     logger: false,
   });

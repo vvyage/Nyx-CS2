@@ -48,6 +48,8 @@ function normalizeMailConfig(input) {
   const port = input?.port === undefined || input?.port === "" ? 993 : Number(input.port);
   if (!/^[A-Za-z0-9.-]{1,253}$/.test(host)) throw new Error("Enter the mail server host, e.g. imap.gmail.com.");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Mail port must be between 1 and 65535.");
+  // Mail is always read over TLS, so the password never travels in clear. Port 143 is plain IMAP.
+  if (port === 143) throw new Error("Use the TLS IMAP port (993). Plain IMAP on port 143 is not supported.");
   if (!user || user.length > 254) throw new Error("Enter the mailbox login.");
   if (!password || password.length > 500) throw new Error("Enter the mailbox password or app password.");
   return { host, port, user, password };

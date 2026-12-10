@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { VaultStatus } from "./types";
 import { UpdateButton } from "./shared";
 
-const MIN_PASSWORD = 10;
+const MIN_PASSWORD = 12;
 
 // First run: set the master password and show the recovery code once.
 export function VaultSetup({ onDone }: { onDone: (status: VaultStatus) => void }) {
@@ -55,7 +55,7 @@ export function VaultSetup({ onDone }: { onDone: (status: VaultStatus) => void }
             </p>
             <input
               type="password"
-              placeholder="Master password (10+ characters)"
+              placeholder="Master password (12+ characters)"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />

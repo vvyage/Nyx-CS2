@@ -1,5 +1,5 @@
 ﻿const fs = require("node:fs");
-const path = require("node:path");
+const { writeFileAtomic } = require("./atomicFile.cjs");
 
 // Longest launch options text Nyx will keep. Matches the CS2 launch options limit.
 const LAUNCH_OPTIONS_MAX = 500;
@@ -44,8 +44,7 @@ function loadSettings(filePath) {
 // Applies a partial change and writes the full settings. Returns the saved settings.
 function saveSettings(filePath, change) {
   const next = normalizeSettings({ ...loadSettings(filePath), ...(change || {}) });
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(next, null, 2), "utf8");
+  writeFileAtomic(filePath, JSON.stringify(next, null, 2));
   return next;
 }
 

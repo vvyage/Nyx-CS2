@@ -1,5 +1,5 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
-import type { Account, AppSettings, Cs2TabId, CooldownProgress, LoginStart, MailGuardCode, SavedMail, SignupCredentials, SignupMode, VaultStatus } from "./types";
+import type { Account, AppSettings, Cs2TabId, CooldownProgress, DataFolderInfo, LoginStart, MailGuardCode, SavedMail, SignupCredentials, SignupMode, VaultStatus } from "./types";
 import { presetForEmail } from "./mailPresets";
 import { displayStatus } from "./status";
 import { VaultSetup, VaultUnlock } from "./Vault";
@@ -7,6 +7,7 @@ import { AccountWindow } from "./AccountPanel";
 import { Cs2Window, cs2TabFrom } from "./Cs2Window";
 import { Avatar, Badge, Count, Frame, Pill, UpdateButton, errorText, guardNotice, isClear, signInBlock, signInHint, useCooldownClock } from "./shared";
 import { Icon } from "./Icon";
+import { CommandPalette, type PaletteCommand } from "./CommandPalette";
 
 // The same bundle serves the main window, the attached account panel (?panel=<id>), and the
 // attached CS2 settings window (?cs2=<id>).
@@ -39,6 +40,8 @@ export function App() {
 
 // Time for the frame to grow from the vault box to the full window. Matches the .window transition.
 const GROW_MS = 320;
+// Minimum gap between activity reports to the main process. Well under the 15 min idle limit.
+const ACTIVITY_REPORT_MS = 30 * 1000;
 
 // Shows the vault setup or unlock screen until the vault is open, then the dashboard.
 // The vault screens are a centred box. Unlocking grows the box to the full window (CSS transition),
@@ -50,6 +53,33 @@ function MainApp() {
   useEffect(() => {
     window.sah.vaultStatus().then(setVault).catch(() => setVault({ exists: true, unlocked: false }));
   }, []);
+
+  // The main process can lock the vault itself (idle, screen lock, sleep). Return to the unlock screen.
+  useEffect(() => {
+    return window.sah.onVaultLocked(() => {
+      setExpanded(false);
+      setVault({ exists: true, unlocked: false });
+    });
+  }, []);
+
+  // Input restarts the idle countdown in the main process. Reports are throttled to one per 30 s.
+  const unlocked = vault?.unlocked === true;
+  useEffect(() => {
+    if (!unlocked) return;
+    let last = 0;
+    const report = () => {
+      const now = Date.now();
+      if (now - last < ACTIVITY_REPORT_MS) return;
+      last = now;
+      window.sah.reportActivity().catch(() => undefined);
+    };
+    const events = ["pointerdown", "keydown", "wheel"] as const;
+    for (const name of events) window.addEventListener(name, report, { passive: true });
+    report();
+    return () => {
+      for (const name of events) window.removeEventListener(name, report);
+    };
+  }, [unlocked]);
 
   function onVaultOpened(status: VaultStatus) {
     if (!status.unlocked) return setVault(status);
@@ -116,6 +146,11 @@ function Dashboard() {
   // Add-account card: closed by default, with a sign-in tab and a create tab.
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Ctrl+K command palette. Dashboard unmounts on lock, which closes it.
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  // Where the data lives, and the folder picked for a move that the user has not confirmed yet.
+  const [dataFolder, setDataFolder] = useState<DataFolderInfo | null>(null);
+  const [dataMoveTarget, setDataMoveTarget] = useState<string | null>(null);
   // Mail codes section: Steam Guard codes from the saved mailbox, read on open and on demand.
   const [mailCodesOpen, setMailCodesOpen] = useState(false);
   const [mailCodes, setMailCodes] = useState<{ codes: MailGuardCode[]; checkedAt: number } | null>(null);
@@ -162,7 +197,20 @@ function Dashboard() {
     log: [],
   });
 
+  // Ctrl+K (Cmd+K on macOS) opens or closes the command palette.
   useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
+    window.sah.getDataFolder().then(setDataFolder).catch(() => undefined);
     window.sah.listAccounts().then(setAccounts).catch((e: Error) => setError(e.message));
     // Fill the signup mailbox from the vault. The saved password is used when the field is blank.
     window.sah
@@ -537,6 +585,42 @@ function Dashboard() {
     }
   }
 
+  // Picks a folder for the data. Nothing moves until the user confirms in the settings card.
+  async function chooseDataTarget() {
+    setError(null);
+    try {
+      const dir = await window.sah.chooseDataFolder();
+      if (dir) setDataMoveTarget(dir);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
+
+  // Copies the data and restarts. On success the app quits, so the busy state is only cleared on failure.
+  async function moveData() {
+    if (!dataMoveTarget) return;
+    setBusy(true);
+    setError(null);
+    setNotice("Copying Nyx data. Nyx will restart in the new folder.");
+    try {
+      await window.sah.moveDataFolder(dataMoveTarget);
+    } catch (e) {
+      setError(errorText(e));
+      setNotice(null);
+      setBusy(false);
+    }
+  }
+
+  function openDataFolder() {
+    window.sah.openDataFolder().catch((e) => setError(errorText(e)));
+  }
+
+  // Opens or closes the settings card. The saved notification values load on first open.
+  function toggleSettings() {
+    setSettingsOpen((open) => !open);
+    if (!settings) window.sah.getSettings().then(setSettings).catch(() => undefined);
+  }
+
   // Saves one notification preference. The switch changes at once and is reverted if saving fails.
   async function changeSetting(key: keyof AppSettings, value: boolean) {
     if (!settings) return;
@@ -563,8 +647,73 @@ function Dashboard() {
     };
   }, [progress.running, progress.kind]);
 
+  // Entries for the command palette. Actions that the toolbar disables while a check runs are left out.
+  const idle = !busy && !progress.running;
+  const paletteCommands: PaletteCommand[] = [
+    ...(idle
+      ? [
+          { id: "refresh", label: "Refresh cooldowns", hint: "Accounts with a saved login", icon: "refresh" as const, run: refreshAll },
+          { id: "sync", label: "Sync from Steam", hint: "Add accounts Steam remembers", icon: "download" as const, run: syncFromSteam },
+        ]
+      : []),
+    { id: "add", label: addOpen ? "Close add account" : "Add account", icon: "userPlus" as const, run: () => setAddOpen((open) => !open) },
+    ...(savedMail
+      ? [{ id: "mail", label: mailCodesOpen ? "Hide mail codes" : "Mail codes", hint: "Steam Guard codes from the saved mailbox", icon: "mail" as const, run: toggleMailCodes }]
+      : []),
+    { id: "settings", label: settingsOpen ? "Close settings" : "Settings", icon: "settings" as const, run: toggleSettings },
+    {
+      id: "time-12h",
+      label: "Use 12-hour time",
+      hint: clock24 ? undefined : "Current",
+      icon: "clock" as const,
+      run: () => setClock(false),
+    },
+    {
+      id: "time-24h",
+      label: "Use 24-hour time",
+      hint: clock24 ? "Current" : undefined,
+      icon: "clock" as const,
+      run: () => setClock(true),
+    },
+    ...(settings
+      ? [
+          {
+            id: "notify-end",
+            label: settings.notifyCooldownEnd ? "Turn off cooldown-end notifications" : "Turn on cooldown-end notifications",
+            hint: "Windows notification when a cooldown ends",
+            icon: "bell" as const,
+            run: () => changeSetting("notifyCooldownEnd", !settings.notifyCooldownEnd),
+          },
+        ]
+      : []),
+    {
+      id: "lock",
+      label: "Lock vault",
+      hint: "Return to the unlock screen",
+      icon: "key" as const,
+      run: () => {
+        window.sah.vaultLock().catch((e) => setError(errorText(e)));
+      },
+    },
+    {
+      id: "data-folder",
+      label: "Open data folder",
+      hint: dataFolder?.dir,
+      icon: "globe" as const,
+      run: openDataFolder,
+    },
+    ...accounts.map((account) => ({
+      id: `account-${account.id}`,
+      label: `Open ${account.name}`,
+      hint: account.steamId64,
+      icon: "logIn" as const,
+      run: () => openAccount(account.id),
+    })),
+  ];
+
   return (
     <div className="shell">
+      {paletteOpen && <CommandPalette commands={paletteCommands} onClose={() => setPaletteOpen(false)} />}
       <div className="toolbar">
         <div className="toolbar-start">
           <div className="counts">
@@ -635,10 +784,7 @@ function Dashboard() {
             className={`icon-btn labelled settings-btn${settingsOpen ? " active" : ""}`}
             title="Settings"
             aria-label="Settings"
-            onClick={() => {
-              setSettingsOpen((open) => !open);
-              if (!settings) window.sah.getSettings().then(setSettings).catch(() => undefined);
-            }}
+            onClick={toggleSettings}
           >
             <Icon name="settings" />
             <span>Settings</span>
@@ -703,6 +849,35 @@ function Dashboard() {
             />
             Notify when a cooldown check fails
           </label>
+          <span className="settings-title">Data folder</span>
+          <span className="data-path" title={dataFolder?.dir}>
+            {dataFolder ? dataFolder.dir : "Loading..."}
+          </span>
+          <div className="data-actions">
+            <button className="ghost small" onClick={openDataFolder} disabled={!dataFolder}>
+              <Icon name="globe" size={13} />
+              Open folder
+            </button>
+            <button className="ghost small" onClick={chooseDataTarget} disabled={busy || !dataFolder}>
+              <Icon name="download" size={13} />
+              Move data...
+            </button>
+          </div>
+          {dataMoveTarget && (
+            <div className="data-move">
+              <span>
+                Copy Nyx data to <span className="data-path">{dataMoveTarget}</span> and restart? The current copy is kept as a backup.
+              </span>
+              <div className="data-actions">
+                <button className="small" onClick={moveData} disabled={busy}>
+                  Move and restart
+                </button>
+                <button className="ghost small" onClick={() => setDataMoveTarget(null)} disabled={busy}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 

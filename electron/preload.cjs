@@ -18,6 +18,14 @@ contextBridge.exposeInMainWorld("sah", {
   vaultUnlock: (password) => ipcRenderer.invoke("vault:unlock", password),
   vaultUnlockRecovery: (code) => ipcRenderer.invoke("vault:unlockRecovery", code),
   vaultLock: () => ipcRenderer.invoke("vault:lock"),
+  // Tells the main process the user is active, which restarts the idle auto-lock countdown.
+  reportActivity: () => ipcRenderer.invoke("vault:activity"),
+  // Fired when the vault locks by itself (idle, screen lock, or sleep). Returns an unsubscribe function.
+  onVaultLocked: (callback) => {
+    const listener = (_event, reason) => callback(reason);
+    ipcRenderer.on("vault:locked", listener);
+    return () => ipcRenderer.removeListener("vault:locked", listener);
+  },
   loginStart: (input) => ipcRenderer.invoke("login:start", input),
   loginCode: (input) => ipcRenderer.invoke("login:code", input),
   loginFinish: (input) => ipcRenderer.invoke("login:finish", input),
@@ -51,6 +59,12 @@ contextBridge.exposeInMainWorld("sah", {
     ipcRenderer.on("cs2:tab", listener);
     return () => ipcRenderer.removeListener("cs2:tab", listener);
   },
+  // Where Nyx keeps its data, whether that is the default folder, and the folder pickers.
+  getDataFolder: () => ipcRenderer.invoke("data:get"),
+  chooseDataFolder: () => ipcRenderer.invoke("data:choose"),
+  // Copies the data to the chosen folder and restarts Nyx. The promise does not resolve on success.
+  moveDataFolder: (dir) => ipcRenderer.invoke("data:move", dir),
+  openDataFolder: () => ipcRenderer.invoke("data:open"),
   getSettings: () => ipcRenderer.invoke("settings:get"),
   saveSettings: (change) => ipcRenderer.invoke("settings:save", change),
   getMailSettings: () => ipcRenderer.invoke("mail:get"),

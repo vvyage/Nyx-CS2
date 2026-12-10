@@ -3,8 +3,8 @@
 // unlocked. Refresh tokens are never written to accounts.json or logged.
 
 const fs = require("node:fs");
-const path = require("node:path");
 const vault = require("./vault.cjs");
+const { writeFileAtomic } = require("./atomicFile.cjs");
 
 function createTokenVault(filePath) {
   let session = null;
@@ -15,12 +15,9 @@ function createTokenVault(filePath) {
     return JSON.parse(fs.readFileSync(filePath, "utf8"));
   }
 
-  // Write to a temp file, then rename, so a crash never leaves a half-written vault.
+  // Written atomically, so a crash never leaves a half-written vault.
   function writeFile(file) {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(file, null, 2), "utf8");
-    fs.renameSync(tmp, filePath);
+    writeFileAtomic(filePath, JSON.stringify(file, null, 2));
   }
 
   function requireUnlocked() {
@@ -93,6 +90,21 @@ function createTokenVault(filePath) {
         savedAt: new Date().toISOString(),
       });
       storeRecords(list);
+    },
+
+    // Per-account facts the dashboard shows, read with a single decrypt of the vault.
+    // Returns a Map from SteamID64 to { accountName, hasPassword }; empty when locked.
+    accountSummaries() {
+      const summaries = new Map();
+      if (!session) return summaries;
+      for (const item of records()) {
+        if (!item.steamId64) continue;
+        summaries.set(item.steamId64, {
+          accountName: typeof item.accountName === "string" && item.accountName ? item.accountName : null,
+          hasPassword: typeof item.password === "string",
+        });
+      }
+      return summaries;
     },
 
     getPassword(steamId64) {
