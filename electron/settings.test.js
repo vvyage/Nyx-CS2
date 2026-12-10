@@ -11,13 +11,47 @@ function tempFile() {
   return { dir, file: path.join(dir, "settings.json") };
 }
 
+const APPEARANCE_DEFAULTS = { uiScale: 1, accentColor: "#a78bfa", backgroundColor: "#0b0d13", windowBounds: null };
+
 test("defaults are off", () => {
-  assert.deepEqual(settings.normalizeSettings(null), { notifyCooldownEnd: false, notifyCheckFailed: false, autoLaunchOptions: false, launchOptionsText: "" });
+  assert.deepEqual(settings.normalizeSettings(null), {
+    notifyCooldownEnd: false,
+    notifyCheckFailed: false,
+    autoLaunchOptions: false,
+    launchOptionsText: "",
+    ...APPEARANCE_DEFAULTS,
+  });
 });
 
 test("normalize drops unknown keys and non-boolean values", () => {
   const result = settings.normalizeSettings({ notifyCooldownEnd: "yes", notifyCheckFailed: true, other: 1 });
-  assert.deepEqual(result, { notifyCooldownEnd: false, notifyCheckFailed: true, autoLaunchOptions: false, launchOptionsText: "" });
+  assert.deepEqual(result, {
+    notifyCooldownEnd: false,
+    notifyCheckFailed: true,
+    autoLaunchOptions: false,
+    launchOptionsText: "",
+    ...APPEARANCE_DEFAULTS,
+  });
+});
+
+test("interface size is clamped to 0.8 to 1.5 in 0.05 steps", () => {
+  assert.equal(settings.normalizeUiScale(1.23), 1.25);
+  assert.equal(settings.normalizeUiScale(0.1), 0.8);
+  assert.equal(settings.normalizeUiScale(9), 1.5);
+  assert.equal(settings.normalizeUiScale("big"), 1);
+  assert.equal(settings.normalizeSettings({ uiScale: 1.4 }).uiScale, 1.4);
+});
+
+test("accent color must be #rrggbb and is stored lower-case", () => {
+  assert.equal(settings.normalizeSettings({ accentColor: "#60A5FA" }).accentColor, "#60a5fa");
+  assert.equal(settings.normalizeSettings({ accentColor: "red" }).accentColor, "#a78bfa");
+  assert.equal(settings.normalizeSettings({ accentColor: "#fff" }).accentColor, "#a78bfa");
+});
+
+test("background color must be #rrggbb and is stored lower-case", () => {
+  assert.equal(settings.normalizeSettings({ backgroundColor: "#1E2A44" }).backgroundColor, "#1e2a44");
+  assert.equal(settings.normalizeSettings({ backgroundColor: "navy" }).backgroundColor, "#0b0d13");
+  assert.equal(settings.normalizeSettings({ backgroundColor: "#fff" }).backgroundColor, "#0b0d13");
 });
 
 test("missing file loads defaults", () => {
@@ -34,7 +68,13 @@ test("save merges a partial change and persists it", () => {
   try {
     settings.saveSettings(file, { notifyCooldownEnd: true });
     const saved = settings.saveSettings(file, { notifyCheckFailed: true });
-    assert.deepEqual(saved, { notifyCooldownEnd: true, notifyCheckFailed: true, autoLaunchOptions: false, launchOptionsText: "" });
+    assert.deepEqual(saved, {
+      notifyCooldownEnd: true,
+      notifyCheckFailed: true,
+      autoLaunchOptions: false,
+      launchOptionsText: "",
+      ...APPEARANCE_DEFAULTS,
+    });
     assert.deepEqual(settings.loadSettings(file), saved);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -93,6 +133,14 @@ test("a new expiry for the same account is reported again", () => {
   assert.deepEqual(result.map((item) => item.id), ["a"]);
 });
 
+test("window bounds are kept as whole pixels and invalid values are dropped", () => {
+  const kept = settings.normalizeSettings({ windowBounds: { x: -1203.4, y: 80.6, width: 1100, height: 1000 } });
+  assert.deepEqual(kept.windowBounds, { x: -1203, y: 81, width: 1100, height: 1000 });
+  assert.equal(settings.normalizeSettings({ windowBounds: { x: 0, y: 0, width: 0, height: 900 } }).windowBounds, null);
+  assert.equal(settings.normalizeSettings({ windowBounds: { x: "5", y: 0, width: 900, height: 900 } }).windowBounds, null);
+  assert.equal(settings.normalizeSettings({ windowBounds: null }).windowBounds, null);
+});
+
 test("launch options text must be one line of at most 500 characters", () => {
   assert.equal(settings.isLaunchOptionsText("+fps_max 144 -novid"), true);
   assert.equal(settings.isLaunchOptionsText(""), true);
@@ -104,7 +152,13 @@ test("launch options text must be one line of at most 500 characters", () => {
 
 test("normalize keeps valid launch options and drops invalid ones", () => {
   const kept = settings.normalizeSettings({ autoLaunchOptions: true, launchOptionsText: "-novid" });
-  assert.deepEqual(kept, { notifyCooldownEnd: false, notifyCheckFailed: false, autoLaunchOptions: true, launchOptionsText: "-novid" });
+  assert.deepEqual(kept, {
+    notifyCooldownEnd: false,
+    notifyCheckFailed: false,
+    autoLaunchOptions: true,
+    launchOptionsText: "-novid",
+    ...APPEARANCE_DEFAULTS,
+  });
   const dropped = settings.normalizeSettings({ autoLaunchOptions: "yes", launchOptionsText: "a\nb" });
   assert.equal(dropped.autoLaunchOptions, false);
   assert.equal(dropped.launchOptionsText, "");

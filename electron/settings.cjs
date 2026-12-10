@@ -4,6 +4,13 @@ const { writeFileAtomic } = require("./atomicFile.cjs");
 // Longest launch options text Nyx will keep. Matches the CS2 launch options limit.
 const LAUNCH_OPTIONS_MAX = 500;
 
+// Interface scale limits. Applied on top of the display scaling (Electron zoom factor).
+const UI_SCALE_MIN = 0.8;
+const UI_SCALE_MAX = 1.5;
+const UI_SCALE_STEP = 0.05;
+
+const ACCENT_PATTERN = /^#[0-9a-fA-F]{6}$/;
+
 // User preferences. Every notification and automatic change is off until the user turns it on.
 const DEFAULTS = Object.freeze({
   notifyCooldownEnd: false,
@@ -11,7 +18,30 @@ const DEFAULTS = Object.freeze({
   // When on, Nyx keeps every account's CS2 launch options set to launchOptionsText while Steam is closed.
   autoLaunchOptions: false,
   launchOptionsText: "",
+  // Interface size multiplier (1 = default).
+  uiScale: 1,
+  // Accent and window background colors as #rrggbb.
+  accentColor: "#a78bfa",
+  backgroundColor: "#0b0d13",
+  // Last dashboard position and size as { x, y, width, height }, or null. Written by the main process only.
+  windowBounds: null,
 });
+
+// Keeps a saved window rectangle as whole pixels, or returns null when it is not usable.
+function normalizeBounds(value) {
+  if (!value || typeof value !== "object") return null;
+  const { x, y, width, height } = value;
+  if (![x, y, width, height].every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+  if (width <= 0 || height <= 0) return null;
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+}
+
+// Rounds to the slider step and keeps the value inside the limits.
+function normalizeUiScale(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULTS.uiScale;
+  const stepped = Math.round(value / UI_SCALE_STEP) * UI_SCALE_STEP;
+  return Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, Number(stepped.toFixed(2))));
+}
 
 // Keeps only known keys with the right type; anything else falls back to the default.
 function normalizeSettings(input) {
@@ -20,6 +50,12 @@ function normalizeSettings(input) {
     for (const key of Object.keys(DEFAULTS)) {
       if (key === "launchOptionsText") {
         if (isLaunchOptionsText(input[key])) settings[key] = input[key];
+      } else if (key === "uiScale") {
+        settings[key] = normalizeUiScale(input[key]);
+      } else if (key === "accentColor" || key === "backgroundColor") {
+        if (typeof input[key] === "string" && ACCENT_PATTERN.test(input[key])) settings[key] = input[key].toLowerCase();
+      } else if (key === "windowBounds") {
+        settings[key] = normalizeBounds(input[key]);
       } else if (typeof input[key] === "boolean") {
         settings[key] = input[key];
       }
@@ -48,4 +84,15 @@ function saveSettings(filePath, change) {
   return next;
 }
 
-module.exports = { DEFAULTS, LAUNCH_OPTIONS_MAX, isLaunchOptionsText, normalizeSettings, loadSettings, saveSettings };
+module.exports = {
+  DEFAULTS,
+  LAUNCH_OPTIONS_MAX,
+  UI_SCALE_MIN,
+  UI_SCALE_MAX,
+  UI_SCALE_STEP,
+  isLaunchOptionsText,
+  normalizeUiScale,
+  normalizeSettings,
+  loadSettings,
+  saveSettings,
+};

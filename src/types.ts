@@ -130,6 +130,12 @@ export interface AppSettings {
   notifyCheckFailed: boolean;
   autoLaunchOptions: boolean;
   launchOptionsText: string;
+  // Interface size multiplier, 0.8 to 1.5 in steps of 0.05.
+  uiScale: number;
+  // Accent color as #rrggbb.
+  accentColor: string;
+  // Window background color as #rrggbb. The top glow is derived from it.
+  backgroundColor: string;
 }
 
 export interface UpdateStatus {
@@ -265,10 +271,6 @@ export interface SahApi {
   revealWindow(): Promise<void>;
   setMainBoxed(boxed: boolean): Promise<void>;
   moveWindowGroup(dx: number, dy: number): Promise<void>;
-  openPanel(id: string): Promise<void>;
-  closePanel(): Promise<void>;
-  onPanelSelect(callback: (id: string) => void): () => void;
-  onPanelClosed(callback: () => void): () => void;
 }
 
 declare global {

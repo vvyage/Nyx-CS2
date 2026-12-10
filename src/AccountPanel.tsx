@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { Account, LoginStart } from "./types";
-import { displayStatus, localInputToIso } from "./status";
-import { Avatar, DetailStatus, errorText, guardNotice, signInBlock, useCooldownClock } from "./shared";
+import { displayStatus } from "./status";
+import { Avatar, DetailStatus, errorText, guardNotice, signInBlock } from "./shared";
 import { Icon, type IconName } from "./Icon";
 
 const COMPETITIVE_OPTIONS: { label: string; value: boolean }[] = [
@@ -9,38 +9,84 @@ const COMPETITIVE_OPTIONS: { label: string; value: boolean }[] = [
   { label: "Locked", value: false },
 ];
 
-// Root of the attached account panel window. Follows the account the main window selects.
-export function AccountWindow({ initialId }: { initialId: string }) {
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [selectedId, setSelectedId] = useState(initialId);
-  const [loaded, setLoaded] = useState(false);
-  const now = useCooldownClock(accounts);
+const DRAWER_WIDTH_KEY = "nyx.drawerWidth";
+const DRAWER_MIN_WIDTH = 300;
 
+// The width the user last dragged the drawer to, or null for the default (CSS) width.
+function readDrawerWidth(): number | null {
+  const saved = Number(localStorage.getItem(DRAWER_WIDTH_KEY));
+  return Number.isFinite(saved) && saved >= DRAWER_MIN_WIDTH ? saved : null;
+}
+
+// The account drawer over the dashboard's account list. It shows the selected account. Closing
+// it (its X, Escape, a second click on the same card, or removing the account) calls onClose.
+export function AccountDrawer({
+  account,
+  now,
+  onAccounts,
+  onClose,
+}: {
+  account: Account;
+  now: Date;
+  onAccounts: (accounts: Account[]) => void;
+  onClose: () => void;
+}) {
   useEffect(() => {
-    window.sah
-      .listAccounts()
-      .then(setAccounts)
-      .catch(() => {})
-      .finally(() => setLoaded(true));
-    const offAccounts = window.sah.onAccountsChanged(setAccounts);
-    const offSelect = window.sah.onPanelSelect(setSelectedId);
-    return () => {
-      offAccounts();
-      offSelect();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
     };
-  }, []);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
-  if (!loaded) return <div className="panel" />;
-  const account = accounts.find((item) => item.id === selectedId) ?? null;
-  if (!account) {
-    return (
-      <div className="panel">
-        <p className="empty">This account is no longer tracked.</p>
-      </div>
-    );
+  const asideRef = useRef<HTMLElement>(null);
+  const [width, setWidth] = useState<number | null>(readDrawerWidth);
+
+  // Dragging the left edge sets the width in pixels. It stays between DRAWER_MIN_WIDTH and 70% of
+  // the dashboard, and the last width is saved for the next time the drawer opens.
+  function startResize(event: ReactPointerEvent<HTMLDivElement>) {
+    const aside = asideRef.current;
+    if (!aside) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = aside.getBoundingClientRect().width;
+    const maxWidth = Math.max(DRAWER_MIN_WIDTH, (aside.parentElement?.clientWidth ?? 1000) * 0.7);
+    let current = startWidth;
+    const onMove = (ev: PointerEvent) => {
+      current = Math.min(maxWidth, Math.max(DRAWER_MIN_WIDTH, startWidth + (startX - ev.clientX)));
+      setWidth(current);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      localStorage.setItem(DRAWER_WIDTH_KEY, String(Math.round(current)));
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
-  // key resets the form state when another account is selected.
-  return <AccountPanel key={account.id} account={account} now={now} onAccounts={setAccounts} />;
+
+  return (
+    <aside className="drawer" aria-label="Account details" ref={asideRef} style={width ? { width } : undefined}>
+      <div
+        className="drawer-resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize account panel"
+        title="Drag to resize"
+        onPointerDown={startResize}
+      />
+      <div className="drawer-head">
+        <span>Account</span>
+        <button className="icon-btn small" title="Close (Esc)" aria-label="Close account panel" onClick={onClose}>
+          <Icon name="x" size={14} />
+        </button>
+      </div>
+      {/* key resets the form state when another account is selected. */}
+      <AccountPanel key={account.id} account={account} now={now} onAccounts={onAccounts} onRemoved={onClose} />
+    </aside>
+  );
 }
 
 // A titled group of related controls in the panel.
@@ -60,10 +106,12 @@ function AccountPanel({
   account,
   now,
   onAccounts,
+  onRemoved,
 }: {
   account: Account;
   now: Date;
   onAccounts: (accounts: Account[]) => void;
+  onRemoved: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -94,7 +142,6 @@ function AccountPanel({
   }, [account.id]);
   const [loginGuard, setLoginGuard] = useState<LoginStart | null>(null);
   const [guardCode, setGuardCode] = useState("");
-  const [manualValue, setManualValue] = useState("");
   // Notes text being edited. Reset when the saved notes change or another account is shown.
   const savedNotes = account.notes ?? "";
   const [notesValue, setNotesValue] = useState(savedNotes);
@@ -174,15 +221,6 @@ function AccountPanel({
     if (await run(() => window.sah.refreshCooldown(account.id))) setNotice("Cooldown checked.");
   }
 
-  async function saveManual() {
-    const iso = localInputToIso(manualValue);
-    if (!iso) {
-      setError("Enter a valid date and time.");
-      return;
-    }
-    if (await run(() => window.sah.setManual(account.id, iso))) setManualValue("");
-  }
-
   // Finishes a sign-in: waits for Steam, then saves the refresh token in the vault.
   async function finishSavedLogin(pendingId: string) {
     const result = await window.sah.loginFinish({ pendingId, accountId: account.id });
@@ -245,9 +283,9 @@ function AccountPanel({
   }
 
   async function remove() {
-    // Closing the panel after removal also clears the selection in the main window.
+    // Closing the drawer after removal also clears the selection in the dashboard.
     if (await run(() => window.sah.removeAccount(account.id))) {
-      await window.sah.closeWindow();
+      onRemoved();
     }
   }
 
@@ -469,15 +507,6 @@ function AccountPanel({
         <div className="row">
           <button onClick={saveNotes} disabled={busy || notesValue.trim() === savedNotes}>
             Save notes
-          </button>
-        </div>
-      </Section>
-
-      <Section icon="calendar" title="Manual end">
-        <div className="row">
-          <input type="datetime-local" value={manualValue} onChange={(e) => setManualValue(e.target.value)} />
-          <button onClick={saveManual} disabled={busy || !manualValue}>
-            Save
           </button>
         </div>
       </Section>

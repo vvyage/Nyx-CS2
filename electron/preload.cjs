@@ -88,24 +88,8 @@ contextBridge.exposeInMainWorld("sah", {
   // Shows the window once it has mounted. Resolves when the call is handled.
   revealWindow: () => ipcRenderer.invoke("window:reveal"),
   setMainBoxed: (boxed) => ipcRenderer.invoke("window:setMainBoxed", boxed),
-  // Moves the main window by a pixel offset; the attached windows follow it.
+  // Moves the main window by a pixel offset.
   moveWindowGroup: (dx, dy) => ipcRenderer.invoke("window:moveGroup", dx, dy),
-  // Opens (or re-targets) the attached account panel window.
-  openPanel: (id) => ipcRenderer.invoke("panel:open", id),
-  // Hides the attached account panel with its fade-out.
-  closePanel: () => ipcRenderer.invoke("panel:close"),
-  // Fired in the panel window when the main window picks another account.
-  onPanelSelect: (callback) => {
-    const listener = (_event, id) => callback(id);
-    ipcRenderer.on("panel:select", listener);
-    return () => ipcRenderer.removeListener("panel:select", listener);
-  },
-  // Fired in the main window when the account panel is closed.
-  onPanelClosed: (callback) => {
-    const listener = () => callback();
-    ipcRenderer.on("panel:closed", listener);
-    return () => ipcRenderer.removeListener("panel:closed", listener);
-  },
   // Fired when a background task finishes (for example the CS2 license request). Returns an unsubscribe function.
   onNotice: (callback) => {
     const listener = (_event, text) => callback(text);

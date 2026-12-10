@@ -40,6 +40,7 @@ export function Frame({
   showVersion = false,
   groupDrag = false,
   boxed = false,
+  onLock,
 }: {
   children: ReactNode;
   title?: string;
@@ -51,6 +52,8 @@ export function Frame({
   groupDrag?: boolean;
   // Shows the frame as a centred box inside the full-size window (the vault screens).
   boxed?: boolean;
+  // Adds a lock button to the title bar. Only the dashboard passes it.
+  onLock?: () => void;
 }) {
   const windowRef = useRef<HTMLDivElement>(null);
   const [version, setVersion] = useState<string | null>(null);
@@ -123,6 +126,11 @@ export function Frame({
           {version && <span className="titlebar-version">v{version}</span>}
         </div>
         <div className="window-controls">
+          {onLock && (
+            <button className="window-btn" title="Lock vault (Ctrl+L)" aria-label="Lock vault" onClick={onLock}>
+              <Icon name="lock" size={12} />
+            </button>
+          )}
           {minimizable && (
             <button
               className="window-btn"

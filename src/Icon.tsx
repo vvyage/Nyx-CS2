@@ -14,6 +14,7 @@ export type IconName =
   | "alert"
   | "monitor"
   | "key"
+  | "lock"
   | "globe"
   | "rotateCcw"
   | "trash"
@@ -23,6 +24,7 @@ export type IconName =
   | "mail"
   | "copy"
   | "pencil"
+  | "search"
   | "settings";
 
 const PATHS: Record<IconName, ReactNode> = {
@@ -50,6 +52,12 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <path d="M12 20h9" />
       <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+    </>
+  ),
+  search: (
+    <>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
     </>
   ),
   plus: <path d="M12 5v14M5 12h14" />,
@@ -85,6 +93,12 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <circle cx="7.5" cy="15.5" r="4.5" />
       <path d="m10.7 12.3 9.3-9.3M17 6l3 3M14 9l3 3" />
+    </>
+  ),
+  lock: (
+    <>
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
     </>
   ),
   globe: (

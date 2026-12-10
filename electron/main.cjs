@@ -564,7 +564,6 @@ function lockVault(reason) {
   const wasUnlocked = tokenVault().isUnlocked();
   steamAuth.cancelAllPending();
   signupHelper.cancel();
-  closePanel();
   closeCs2();
   tokenVault().lock();
   loginDrafts.clear();
@@ -1103,11 +1102,21 @@ function registerIpc() {
           }
           safe[key] = change[key];
         }
+      } else if (key === "uiScale") {
+        if (change && change[key] !== undefined) safe[key] = settingsStore.normalizeUiScale(change[key]);
+      } else if (key === "accentColor" || key === "backgroundColor") {
+        if (change && change[key] !== undefined) {
+          if (typeof change[key] !== "string" || !/^#[0-9a-fA-F]{6}$/.test(change[key])) {
+            throw new Error("Color must be a hex value like #a78bfa.");
+          }
+          safe[key] = change[key].toLowerCase();
+        }
       } else if (change && typeof change[key] === "boolean") {
         safe[key] = change[key];
       }
     }
     const saved = settingsStore.saveSettings(settingsPath(), safe);
+    if (saved.uiScale !== before.uiScale) applyUiScale(saved.uiScale);
     // Confirms when a notification type is switched on, so the user can see it works.
     const notifyKeys = Object.keys(settingsStore.DEFAULTS).filter((key) => key.startsWith("notify"));
     if (notifyKeys.some((key) => safe[key] === true && !before[key])) {
@@ -1283,12 +1292,10 @@ function takePendingLogin(pendingId) {
 }
 
 const indexPath = path.join(__dirname, "..", "dist", "renderer", "index.html");
+// Dashboard size at 100% interface scale. Scaled by settings.uiScale (see scaled()).
 const MAIN_WIDTH = 1100;
 // Preferred height of the main window. Clamped to the primary display's work area (see mainHeight).
 const MAIN_HEIGHT = 1000;
-const PANEL_WIDTH = 440;
-// The panel sits flush against the main window; its border facing the main window is the divider.
-const PANEL_GAP = 0;
 // Length of the fade-out when a window closes.
 const EXIT_FADE_MS = 150;
 
@@ -1341,65 +1348,158 @@ function webPreferences() {
 }
 
 let mainWindow = null;
-let panelWindow = null;
-// True while the panel is fading out, so it is not closed twice.
-let panelClosing = false;
+
+// Interface scale from settings.uiScale. Window sizes are multiplied by it, and the same factor is
+// the Electron zoom factor of each Nyx window, so text and controls scale on top of Windows display scaling.
+let uiScale = 1;
+function scaled(px) {
+  return Math.round(px * uiScale);
+}
 
 // Main window height: MAIN_HEIGHT, or the work area height when the screen is shorter.
 function mainHeight() {
-  return Math.min(MAIN_HEIGHT, screen.getPrimaryDisplay().workArea.height);
+  return Math.min(scaled(MAIN_HEIGHT), screen.getPrimaryDisplay().workArea.height);
 }
 
 // The vault screens are a small window (BOX_WIDTH x BOX_HEIGHT). The main window grows to the
-// dashboard size once the vault opens (setMainBoxed). Resizing happens only at those two points.
+// dashboard size once the vault opens (setMainBoxed). The vault box is fixed; the dashboard can
+// be resized by the user down to DASH_MIN_WIDTH x DASH_MIN_HEIGHT.
 const BOX_WIDTH = 640;
 const BOX_HEIGHT = 440;
+const DASH_MIN_WIDTH = 820;
+const DASH_MIN_HEIGHT = 480;
 
-// Resizes the main window between the vault box and the dashboard size, keeping its centre.
-// Only the main window is resized; panels and the CS2 window are not affected.
-function setMainBoxed(boxed) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  const bounds = mainWindow.getBounds();
-  const width = boxed ? BOX_WIDTH : MAIN_WIDTH;
-  const height = boxed ? BOX_HEIGHT : mainHeight();
-  const area = screen.getDisplayMatching(bounds).workArea;
-  const x = clamp(Math.round(bounds.x + (bounds.width - width) / 2), area.x, area.x + area.width - width);
-  const y = clamp(Math.round(bounds.y + (bounds.height - height) / 2), area.y, area.y + area.height - height);
-  mainWindow.setBounds({ x, y, width, height });
+// The dashboard's last position and size as { x, y, width, height }. The vault box returns to it
+// after unlock, and it is saved to settings (windowBounds) so the next launch restores it.
+let dashBounds = null;
+// True while the vault box is shown. Moves and resizes made in the box are not saved as the dashboard.
+let mainBoxed = false;
+let boundsSaveTimer = null;
+
+// Sets the Electron zoom factor of a Nyx window to the interface scale.
+function applyZoom(win) {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.setZoomFactor(uiScale);
 }
 
-// Centres a window in the primary display's work area (the screen minus the taskbar), so its
-// bottom edge does not sit under the taskbar. Window.center() centres on the whole screen instead.
-function centreInWorkArea(win, width, height) {
+// Fits a rectangle inside a display's work area: shrinks it when it is larger, then moves it in.
+function fitToArea(rect, area) {
+  const width = Math.min(rect.width, area.width);
+  const height = Math.min(rect.height, area.height);
+  return {
+    x: clamp(rect.x, area.x, area.x + area.width - width),
+    y: clamp(rect.y, area.y, area.y + area.height - height),
+    width,
+    height,
+  };
+}
+
+// The default dashboard placement: centred in the primary display's work area (above the taskbar).
+function defaultDashBounds() {
   const area = screen.getPrimaryDisplay().workArea;
-  const w = Math.min(width, area.width);
-  const h = Math.min(height, area.height);
-  win.setBounds({
-    x: area.x + Math.round((area.width - w) / 2),
-    y: area.y + Math.round((area.height - h) / 2),
-    width: w,
-    height: h,
-  });
+  const width = Math.min(scaled(MAIN_WIDTH), area.width);
+  const height = mainHeight();
+  return {
+    x: area.x + Math.round((area.width - width) / 2),
+    y: area.y + Math.round((area.height - height) / 2),
+    width,
+    height,
+  };
+}
+
+// Writes the dashboard placement to settings. Called after a short pause so a drag saves once.
+function scheduleBoundsSave() {
+  clearTimeout(boundsSaveTimer);
+  boundsSaveTimer = setTimeout(saveBoundsNow, 400);
+}
+
+function saveBoundsNow() {
+  clearTimeout(boundsSaveTimer);
+  boundsSaveTimer = null;
+  if (!dashBounds) return;
+  try {
+    settingsStore.saveSettings(settingsPath(), { windowBounds: dashBounds });
+  } catch (error) {
+    console.error("Could not save the window position:", error.message);
+  }
+}
+
+// Resizes the main window between the vault box and the dashboard. Entering the box keeps the
+// dashboard's centre; leaving it puts the window back where the dashboard was.
+// Only the main window is resized; the CS2 window is not affected.
+function setMainBoxed(boxed) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const current = mainWindow.getBounds();
+  // Remember the dashboard placement before the box takes over.
+  if (boxed && !mainBoxed) dashBounds = current;
+  mainBoxed = boxed;
+  const dash = dashBounds ?? defaultDashBounds();
+  mainWindow.setMinimumSize(
+    boxed ? scaled(BOX_WIDTH) : Math.min(scaled(DASH_MIN_WIDTH), screen.getPrimaryDisplay().workArea.width),
+    boxed ? scaled(BOX_HEIGHT) : Math.min(scaled(DASH_MIN_HEIGHT), screen.getPrimaryDisplay().workArea.height),
+  );
+  mainWindow.setResizable(!boxed);
+  if (boxed) {
+    const area = screen.getDisplayMatching(current).workArea;
+    const width = scaled(BOX_WIDTH);
+    const height = scaled(BOX_HEIGHT);
+    mainWindow.setBounds(
+      fitToArea(
+        {
+          x: Math.round(current.x + (current.width - width) / 2),
+          y: Math.round(current.y + (current.height - height) / 2),
+          width,
+          height,
+        },
+        area,
+      ),
+    );
+  } else {
+    mainWindow.setBounds(fitToArea(dash, screen.getDisplayMatching(dash).workArea));
+  }
+}
+
+// Reads the saved dashboard placement. A saved rectangle is fitted to the display it is on now,
+// so a missing monitor or a changed resolution still leaves the window on screen.
+function restoredDashBounds(saved) {
+  if (!saved) return defaultDashBounds();
+  return fitToArea(saved, screen.getDisplayMatching(saved).workArea);
 }
 
 function createWindow() {
+  const settings = settingsStore.loadSettings(settingsPath());
+  uiScale = settings.uiScale;
+  dashBounds = restoredDashBounds(settings.windowBounds);
   mainWindow = new BrowserWindow({
     ...LOCKED_WINDOW,
-    width: MAIN_WIDTH,
-    height: mainHeight(),
+    // The dashboard is resizable; setMainBoxed turns this off for the vault box.
+    resizable: true,
+    minWidth: Math.min(scaled(DASH_MIN_WIDTH), screen.getPrimaryDisplay().workArea.width),
+    minHeight: Math.min(scaled(DASH_MIN_HEIGHT), screen.getPrimaryDisplay().workArea.height),
+    x: dashBounds.x,
+    y: dashBounds.y,
+    width: dashBounds.width,
+    height: dashBounds.height,
     webPreferences: webPreferences(),
   });
   applyWindowIcon(mainWindow);
-  centreInWorkArea(mainWindow, MAIN_WIDTH, mainHeight());
-  // The account panel follows the main window while it is dragged.
-  mainWindow.on("move", placePanel);
+  applyZoom(mainWindow);
+  mainWindow.webContents.once("did-finish-load", () => applyZoom(mainWindow));
+  // Remember the placement when it is the dashboard (not the vault box), so it is restored after a lock and a restart.
+  const trackDashboard = () => {
+    if (mainBoxed || !mainWindow || mainWindow.isDestroyed()) return;
+    dashBounds = { ...mainWindow.getBounds() };
+    scheduleBoundsSave();
+  };
+  mainWindow.on("resize", trackDashboard);
+  mainWindow.on("move", trackDashboard);
   // Closing fades the window out in the main process; the real close follows it.
   let closing = false;
   mainWindow.on("close", (event) => {
     if (closing) return;
     event.preventDefault();
     closing = true;
-    closePanel();
+    saveBoundsNow();
     closeCs2();
     const win = mainWindow;
     fadeOut(win).then(() => {
@@ -1433,57 +1533,6 @@ function fadeOut(win) {
   });
 }
 
-// Opens the account panel as a second window attached to the right of the main window,
-// or updates it when it is already open.
-function openPanel(accountId) {
-  if (!mainWindow) return;
-  if (panelWindow) {
-    panelWindow.webContents.send("panel:select", accountId);
-    if (panelWindow.isMinimized()) panelWindow.restore();
-    panelWindow.focus();
-    return;
-  }
-  const win = new BrowserWindow({
-    ...LOCKED_WINDOW,
-    parent: mainWindow,
-    width: PANEL_WIDTH,
-    height: mainWindow.getBounds().height,
-    webPreferences: webPreferences(),
-  });
-  panelWindow = win;
-  applyWindowIcon(win);
-  // Placed before it is shown; the renderer reveals it once mounted.
-  placePanel();
-  win.on("closed", () => {
-    panelWindow = null;
-    panelClosing = false;
-    sendToWindows("panel:closed");
-  });
-  win.loadFile(indexPath, { query: { panel: accountId } });
-}
-
-// Wipes the panel out, then closes it. Used by its own close button, by the main window's
-// close, by removing an account, and by locking the vault.
-function closePanel() {
-  const win = panelWindow;
-  if (!win || win.isDestroyed() || panelClosing) return;
-  panelClosing = true;
-  fadeOut(win).then(() => {
-    if (!win.isDestroyed()) win.close();
-  });
-}
-
-// Puts the panel beside the main window, same top and height. Opens on the right; it goes to
-// the left only when there is no room on the right of the screen.
-function placePanel() {
-  if (!mainWindow || !panelWindow || mainWindow.isDestroyed() || panelWindow.isDestroyed()) return;
-  const bounds = mainWindow.getBounds();
-  const area = screen.getDisplayMatching(bounds).workArea;
-  let x = bounds.x + bounds.width + PANEL_GAP;
-  if (x + PANEL_WIDTH > area.x + area.width) x = bounds.x - PANEL_GAP - PANEL_WIDTH;
-  panelWindow.setBounds({ x, y: bounds.y, width: PANEL_WIDTH, height: bounds.height });
-}
-
 // The CS2 settings are a separate popup window, centred on the main window and kept inside the
 // screen's work area (above the taskbar). It does not follow the main window.
 const CS2_WIDTH = 1100;
@@ -1505,8 +1554,8 @@ function openCs2(accountId, tab = "video") {
   }
   const bounds = mainWindow.getBounds();
   const area = screen.getDisplayMatching(bounds).workArea;
-  const width = Math.min(CS2_WIDTH, area.width);
-  const height = Math.min(CS2_HEIGHT, area.height);
+  const width = Math.min(scaled(CS2_WIDTH), area.width);
+  const height = Math.min(scaled(CS2_HEIGHT), area.height);
   // Centred on the main window, then clamped so no edge leaves the work area.
   const x = clamp(bounds.x + Math.round((bounds.width - width) / 2), area.x, area.x + area.width - width);
   const y = clamp(bounds.y + Math.round((bounds.height - height) / 2), area.y, area.y + area.height - height);
@@ -1514,8 +1563,8 @@ function openCs2(accountId, tab = "video") {
     ...LOCKED_WINDOW,
     resizable: true,
     maximizable: false,
-    minWidth: Math.min(880, width),
-    minHeight: Math.min(480, height),
+    minWidth: Math.min(scaled(880), width),
+    minHeight: Math.min(scaled(480), height),
     x,
     y,
     width,
@@ -1524,6 +1573,8 @@ function openCs2(accountId, tab = "video") {
   });
   cs2Window = win;
   applyWindowIcon(win);
+  applyZoom(win);
+  win.webContents.once("did-finish-load", () => applyZoom(win));
   win.on("closed", () => {
     cs2Window = null;
     cs2Closing = false;
@@ -1542,6 +1593,36 @@ function closeCs2() {
   fadeOut(win).then(() => {
     if (!win.isDestroyed()) win.close();
   });
+}
+
+// Changes the interface scale. Each Nyx window gets the new zoom; the main window and the CS2
+// window are resized by the same ratio and keep their centre. Only Nyx's own windows are touched:
+// the signup browser windows show Steam pages and keep their zoom.
+function applyUiScale(next) {
+  const previous = uiScale;
+  if (next === previous) return;
+  const ratio = next / previous;
+  uiScale = next;
+  if (dashBounds) {
+    dashBounds = { ...dashBounds, width: Math.round(dashBounds.width * ratio), height: Math.round(dashBounds.height * ratio) };
+    scheduleBoundsSave();
+  }
+  applyZoom(mainWindow);
+  if (mainWindow && !mainWindow.isDestroyed()) setMainBoxed(mainBoxed);
+  applyZoom(cs2Window);
+  if (cs2Window && !cs2Window.isDestroyed()) {
+    const bounds = cs2Window.getBounds();
+    const area = screen.getDisplayMatching(bounds).workArea;
+    const width = Math.min(Math.round(bounds.width * ratio), area.width);
+    const height = Math.min(Math.round(bounds.height * ratio), area.height);
+    cs2Window.setMinimumSize(Math.min(scaled(880), width), Math.min(scaled(480), height));
+    cs2Window.setBounds({
+      x: clamp(bounds.x + Math.round((bounds.width - width) / 2), area.x, area.x + area.width - width),
+      y: clamp(bounds.y + Math.round((bounds.height - height) / 2), area.y, area.y + area.height - height),
+      width,
+      height,
+    });
+  }
 }
 
 // Title bar controls. The sender's window is the one that was clicked.
@@ -1566,15 +1647,6 @@ function registerWindowControls() {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win && !win.isDestroyed()) win.minimize();
   });
-  // Opens the panel for one account. The account must exist.
-  ipcMain.handle("panel:open", (_event, id) => {
-    const account = requireAccount(loadAccounts(), requireString(id, "Account"));
-    openPanel(account.id);
-  });
-  // Fades the panel out. The main window calls this when its selected account is clicked again.
-  ipcMain.handle("panel:close", () => {
-    closePanel();
-  });
   // Opens the CS2 window across the top for one account, or retargets it when already open.
   // tab is one of CS2_TABS; anything else opens the video tab.
   ipcMain.handle("cs2:open", (_event, id, tab) => {
@@ -1587,9 +1659,8 @@ function registerWindowControls() {
   ipcMain.handle("window:close", (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return;
-    // The attached windows fade out themselves; the main window plays its close animation in its close handler.
-    if (win === panelWindow) closePanel();
-    else if (win === cs2Window) closeCs2();
+    // The CS2 window fades out itself; the main window plays its close animation in its close handler.
+    if (win === cs2Window) closeCs2();
     else win.close();
   });
 }

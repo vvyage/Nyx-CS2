@@ -11,6 +11,44 @@ export interface PaletteCommand {
   run: () => void;
 }
 
+// Keyboard shortcuts handled by the dashboard. Shown by the Ctrl+/ list.
+export const SHORTCUTS: { keys: string; action: string }[] = [
+  { keys: "Ctrl+K", action: "Command palette" },
+  { keys: "Ctrl+N", action: "Add account" },
+  { keys: "Ctrl+M", action: "Mail codes (needs a saved mailbox)" },
+  { keys: "Ctrl+,", action: "Settings" },
+  { keys: "Ctrl+L", action: "Lock vault" },
+  { keys: "Ctrl+/", action: "This shortcut list" },
+  { keys: "Esc", action: "Close the palette or this list" },
+];
+
+// Read-only list of the shortcuts above. Escape or a click outside closes it.
+export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="palette-backdrop" onMouseDown={onClose}>
+      <div className="palette" role="dialog" aria-label="Keyboard shortcuts" onMouseDown={(event) => event.stopPropagation()}>
+        <div className="palette-input shortcut-title">Keyboard shortcuts</div>
+        <ul className="palette-list">
+          {SHORTCUTS.map((shortcut) => (
+            <li key={shortcut.keys} className="palette-item">
+              <kbd className="shortcut-keys">{shortcut.keys}</kbd>
+              <span className="palette-label">{shortcut.action}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 // Ctrl+K palette. Type to filter the commands; arrow keys move, Enter runs, Escape or a click outside closes.
 export function CommandPalette({ commands, onClose }: { commands: PaletteCommand[]; onClose: () => void }) {
   const [query, setQuery] = useState("");
