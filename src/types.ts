@@ -217,6 +217,9 @@ export interface SahApi {
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultUnlockRecovery(code: string): Promise<VaultStatus>;
   vaultLock(): Promise<VaultStatus>;
+  clipboardWrite(text: string): Promise<void>;
+  clipboardRead(): Promise<string>;
+  clipboardClear(): Promise<void>;
   reportActivity(): Promise<boolean>;
   onVaultLocked(callback: (reason: string) => void): () => void;
   // accountId is omitted when the sign-in adds a new account.

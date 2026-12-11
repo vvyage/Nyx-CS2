@@ -3,6 +3,7 @@ import type { Account, LoginStart } from "./types";
 import { displayStatus } from "./status";
 import { Avatar, DetailStatus, errorText, guardNotice, signInBlock } from "./shared";
 import { Icon, type IconName } from "./Icon";
+import { copyToClipboard } from "./clipboard";
 
 const COMPETITIVE_OPTIONS: { label: string; value: boolean }[] = [
   { label: "Unlocked", value: true },
@@ -18,27 +19,23 @@ function readDrawerWidth(): number | null {
   return Number.isFinite(saved) && saved >= DRAWER_MIN_WIDTH ? saved : null;
 }
 
-// The account drawer over the dashboard's account list. It shows the selected account. Closing
-// it (its X, Escape, a second click on the same card, or removing the account) calls onClose.
+// The account drawer beside the dashboard's account list. It always stays on screen. With no
+// account selected it shows a hint; selecting a card fills it in. Removing the account clears the
+// selection through onRemoved. Notices (copied, saved, and so on) are shown at the top of the
+// dashboard through onNotice, not inside the drawer. Errors stay in the drawer banner.
 export function AccountDrawer({
   account,
   now,
   onAccounts,
-  onClose,
+  onRemoved,
+  onNotice,
 }: {
-  account: Account;
+  account: Account | null;
   now: Date;
   onAccounts: (accounts: Account[]) => void;
-  onClose: () => void;
+  onRemoved: () => void;
+  onNotice: (text: string | null) => void;
 }) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const asideRef = useRef<HTMLElement>(null);
   const [width, setWidth] = useState<number | null>(readDrawerWidth);
 
@@ -79,12 +76,15 @@ export function AccountDrawer({
       />
       <div className="drawer-head">
         <span>Account</span>
-        <button className="icon-btn small" title="Close (Esc)" aria-label="Close account panel" onClick={onClose}>
-          <Icon name="x" size={14} />
-        </button>
       </div>
-      {/* key resets the form state when another account is selected. */}
-      <AccountPanel key={account.id} account={account} now={now} onAccounts={onAccounts} onRemoved={onClose} />
+      {account ? (
+        /* key resets the form state when another account is selected. */
+        <AccountPanel key={account.id} account={account} now={now} onAccounts={onAccounts} onRemoved={onRemoved} onNotice={onNotice} />
+      ) : (
+        <div className="drawer-empty">
+          <p>Select an account to see its cooldown, login details, competitive status, and notes.</p>
+        </div>
+      )}
     </aside>
   );
 }
@@ -107,15 +107,16 @@ function AccountPanel({
   now,
   onAccounts,
   onRemoved,
+  onNotice,
 }: {
   account: Account;
   now: Date;
   onAccounts: (accounts: Account[]) => void;
   onRemoved: () => void;
+  onNotice: (text: string | null) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   // Login fields. Name and password are edited with the pencil buttons. Accounts without a
   // saved login start with both open. The password is cleared after use.
   const [loginName, setLoginName] = useState(account.steam?.accountName || account.loginName || "");
@@ -153,8 +154,8 @@ function AccountPanel({
 
   async function copyText(text: string, what: string) {
     try {
-      await navigator.clipboard.writeText(text);
-      setNotice(`${what} copied.`);
+      await copyToClipboard(text);
+      onNotice(`${what} copied. Clears from the clipboard in 1 min.`);
     } catch {
       setError(`Could not copy the ${what.toLowerCase()}.`);
     }
@@ -180,7 +181,7 @@ function AccountPanel({
       const result = await window.sah.getGuardCode();
       if (result.code) {
         setGuardCode(result.code);
-        setNotice("Steam Guard code filled from the mailbox.");
+        onNotice("Steam Guard code filled from the mailbox.");
       } else {
         setError(result.note);
       }
@@ -195,9 +196,7 @@ function AccountPanel({
   async function run(action: () => Promise<Account[]>): Promise<boolean> {
     setBusy(true);
     try {
-      // Clear the previous result so an old "Notes saved." is not left up after an action with no notice.
       setError(null);
-      setNotice(null);
       onAccounts(await action());
       return true;
     } catch (e) {
@@ -210,22 +209,22 @@ function AccountPanel({
 
   async function saveCompetitive(unlocked: boolean) {
     if (account.competitiveUnlocked === unlocked) return;
-    if (await run(() => window.sah.setCompetitive(account.id, unlocked))) setNotice("Competitive status saved.");
+    if (await run(() => window.sah.setCompetitive(account.id, unlocked))) onNotice("Competitive status saved.");
   }
 
   async function saveNotes() {
-    if (await run(() => window.sah.setNotes(account.id, notesValue))) setNotice("Notes saved.");
+    if (await run(() => window.sah.setNotes(account.id, notesValue))) onNotice("Notes saved.");
   }
 
   async function refreshOne() {
-    if (await run(() => window.sah.refreshCooldown(account.id))) setNotice("Cooldown checked.");
+    if (await run(() => window.sah.refreshCooldown(account.id))) onNotice("Cooldown checked.");
   }
 
   // Finishes a sign-in: waits for Steam, then saves the refresh token in the vault.
   async function finishSavedLogin(pendingId: string) {
     const result = await window.sah.loginFinish({ pendingId, accountId: account.id });
     onAccounts(result.accounts);
-    setNotice(result.message);
+    onNotice(result.message);
     setLoginGuard(null);
     setGuardCode("");
     setFromSignup(false);
@@ -235,7 +234,7 @@ function AccountPanel({
 
   async function startSavedLogin() {
     setError(null);
-    setNotice(null);
+    onNotice(null);
     if (/^\d{17}$/.test(loginName.trim())) {
       setError("Enter the Steam account name (login name), not the SteamID64.");
       return;
@@ -254,11 +253,11 @@ function AccountPanel({
       }
       if (start.guards.some((g) => g === "DeviceCode" || g === "EmailCode")) {
         setLoginGuard(start);
-        setNotice(guardNotice(start));
+        onNotice(guardNotice(start));
         return;
       }
       // No code needed, or only approval in the Steam app is required.
-      if (start.guards.length > 0) setNotice("Approve the sign-in in your Steam mobile app.");
+      if (start.guards.length > 0) onNotice("Approve the sign-in in your Steam mobile app.");
       await finishSavedLogin(start.pendingId);
     } catch (e) {
       setLoginPassword("");
@@ -296,17 +295,14 @@ function AccountPanel({
 
   return (
     <div className="panel">
-      {(error || notice) && (
-        <div className={error ? "banner error" : "banner"}>
-          <span>{error ?? notice}</span>
+      {error && (
+        <div className="banner error">
+          <span>{error}</span>
           <button
             className="icon-btn small"
             title="Dismiss"
             aria-label="Dismiss"
-            onClick={() => {
-              setError(null);
-              setNotice(null);
-            }}
+            onClick={() => setError(null)}
           >
             <Icon name="x" size={14} />
           </button>

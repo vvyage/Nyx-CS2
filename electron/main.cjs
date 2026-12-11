@@ -1,8 +1,8 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, Notification, nativeImage, powerMonitor, screen, session, shell } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, nativeImage, powerMonitor, screen, session, shell } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
-const { execFileSync } = require("node:child_process");
+const { execFile, execFileSync } = require("node:child_process");
 const steamClient = require("./steamClient.cjs");
 const cooldownFetcher = require("./cooldownFetcher.cjs");
 const steamAuth = require("./steamAuth.cjs");
@@ -286,6 +286,37 @@ async function viewAccounts(accounts) {
 
 async function respond(accounts) {
   return viewAccounts(accounts);
+}
+
+// PowerShell script that puts text on the clipboard with the Windows flags that keep it out of
+// clipboard history (Win+V) and cloud clipboard sync. The text comes in on stdin, so it never
+// touches the command line.
+const SECURE_CLIPBOARD_SCRIPT = `
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+$text = [Console]::In.ReadToEnd()
+$data = New-Object System.Windows.Forms.DataObject
+$data.SetText($text, [System.Windows.Forms.TextDataFormat]::UnicodeText)
+$flags = @{ 'ExcludeClipboardContentFromMonitorProcessing' = [byte[]]@(0); 'CanIncludeInClipboardHistory' = [byte[]]@(0,0,0,0); 'CanUploadToCloudClipboard' = [byte[]]@(0,0,0,0) }
+foreach ($name in $flags.Keys) { $data.SetData($name, (New-Object System.IO.MemoryStream (,[byte[]]$flags[$name]))) }
+[System.Windows.Forms.Clipboard]::SetDataObject($data, $true, 10, 100)
+`;
+
+function writeSecureClipboard(text) {
+  if (process.platform !== "win32") {
+    clipboard.writeText(text);
+    return Promise.resolve();
+  }
+  const encoded = Buffer.from(SECURE_CLIPBOARD_SCRIPT, "utf16le").toString("base64");
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", encoded],
+      { windowsHide: true, timeout: 10000 },
+      (error) => (error ? reject(new Error("Could not copy to the clipboard.")) : resolve()),
+    );
+    child.stdin.end(text, "utf8");
+  });
 }
 
 function requireString(value, name, max = 200) {
@@ -831,6 +862,15 @@ function registerIpc() {
   });
 
   ipcMain.handle("vault:lock", async () => lockVault("manual"));
+
+  // Clipboard access goes through the main process. The renderer's navigator.clipboard is
+  // blocked by denyPermissions. Copies are kept out of Windows clipboard history (Win+V) and cloud sync.
+  ipcMain.handle("clipboard:write", async (_event, text) => {
+    if (typeof text !== "string" || text.length > 4096) throw new Error("Clipboard text is invalid.");
+    await writeSecureClipboard(text);
+  });
+  ipcMain.handle("clipboard:clear", () => clipboard.clear());
+  ipcMain.handle("clipboard:read", () => clipboard.readText());
 
   // The renderer reports user input so the idle timer can tell the app is in use.
   ipcMain.handle("vault:activity", () => {
@@ -1440,20 +1480,16 @@ function setMainBoxed(boxed) {
   );
   mainWindow.setResizable(!boxed);
   if (boxed) {
+    // The vault box always opens centred on the screen it is on, not on the dashboard's position.
     const area = screen.getDisplayMatching(current).workArea;
     const width = scaled(BOX_WIDTH);
     const height = scaled(BOX_HEIGHT);
-    mainWindow.setBounds(
-      fitToArea(
-        {
-          x: Math.round(current.x + (current.width - width) / 2),
-          y: Math.round(current.y + (current.height - height) / 2),
-          width,
-          height,
-        },
-        area,
-      ),
-    );
+    mainWindow.setBounds({
+      x: Math.round(area.x + (area.width - width) / 2),
+      y: Math.round(area.y + (area.height - height) / 2),
+      width: Math.min(width, area.width),
+      height: Math.min(height, area.height),
+    });
   } else {
     mainWindow.setBounds(fitToArea(dash, screen.getDisplayMatching(dash).workArea));
   }

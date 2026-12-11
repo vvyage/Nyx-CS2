@@ -21,14 +21,15 @@ const utils = require("./signupUtils.cjs");
 
 const JOIN_URL = "https://store.steampowered.com/join/";
 const FORM_POLL_MS = 2000;
-const MAIL_POLL_MS = 5000;
+// Mailbox checks run every 2 s over one connection per wait (see mailboxSession).
+const MAIL_POLL_MS = 2000;
 const MAIL_WAIT_MS = 10 * 60 * 1000;
 // Mail sent just before the signup opened still counts.
 const MAIL_LOOKBACK_MS = 60 * 1000;
 const SIGNUP_TIMEOUT_MS = 30 * 60 * 1000;
 // Steam Guard email codes: how long to wait for the email, and how often to check the mailbox.
 const STEAM_CODE_WAIT_MS = 90 * 1000;
-const STEAM_CODE_POLL_MS = 5000;
+const STEAM_CODE_POLL_MS = 2000;
 // Sign-ins may send mail a little before the sign-in call returns.
 const STEAM_CODE_LOOKBACK_MS = 5 * 1000;
 
@@ -212,11 +213,15 @@ async function watchForConfirmation(session) {
   if (session.watching) return;
   session.watching = true;
   const deadline = Date.now() + MAIL_WAIT_MS;
+  const box = mailboxSession(session.mail);
   try {
     while (active === session && Date.now() < deadline) {
-      const link = await findConfirmationLink(session.mail, session.since);
+      const link = await box.check((client) =>
+        newestAcrossFolders(client, session.mail, session.since, utils.extractConfirmationLink),
+      );
       if (active !== session) return;
       if (link) {
+        await box.close();
         await openLink(session, link);
         // Success needs no message: the window shows only problems.
         setMessage(session, null);
@@ -225,11 +230,13 @@ async function watchForConfirmation(session) {
       await sleep(MAIL_POLL_MS);
     }
     if (active !== session) return;
+    await box.close();
     const report = await mailboxReport(session.mail, session.since);
     setMessage(session, `No Steam confirmation email found after ${MAIL_WAIT_MS / 60000} min. ${report} Check your mailbox, or cancel the signup.`);
   } catch (error) {
     setMessage(session, `Mailbox check failed: ${mailErrorText(error)}. Open Steam's confirmation link yourself.`);
   } finally {
+    await box.close();
     session.watching = false;
   }
 }
@@ -281,8 +288,7 @@ function openLinkWindow(link) {
   });
 }
 
-// Connects to the mailbox, runs work(client), and logs out.
-async function withMailbox(mail, work) {
+async function connectMailbox(mail) {
   const client = new ImapFlow({
     host: mail.host,
     port: mail.port,
@@ -292,11 +298,53 @@ async function withMailbox(mail, work) {
     logger: false,
   });
   await client.connect();
+  return client;
+}
+
+async function closeMailbox(client) {
+  if (!client) return;
+  await client.logout().catch(() => {
+    try {
+      client.close();
+    } catch {
+      // Already closed.
+    }
+  });
+}
+
+// Connects to the mailbox, runs work(client), and logs out.
+async function withMailbox(mail, work) {
+  const client = await connectMailbox(mail);
   try {
     return await work(client);
   } finally {
-    await client.logout().catch(() => client.close());
+    await closeMailbox(client);
   }
+}
+
+// One mailbox connection shared by a polling loop. Connecting costs a TLS handshake and a login,
+// so the loop reuses the connection. A failed check drops it and the next check reconnects.
+// Call close() when the loop ends.
+function mailboxSession(mail) {
+  let client = null;
+  return {
+    async check(work) {
+      try {
+        if (!client) client = await connectMailbox(mail);
+        return await work(client);
+      } catch (error) {
+        const broken = client;
+        client = null;
+        await closeMailbox(broken);
+        throw error;
+      }
+    },
+    async close() {
+      const current = client;
+      client = null;
+      await closeMailbox(current);
+    },
+  };
 }
 
 // Searches INBOX and the spam folder for the newest Steam email that `pick` finds a value in.
@@ -362,33 +410,32 @@ async function mailboxReport(mail, since) {
   }
 }
 
-// The confirmation link in the newest Steam email, or null.
-async function findConfirmationLink(mail, since) {
-  return withMailbox(mail, (client) => newestAcrossFolders(client, mail, since, utils.extractConfirmationLink));
-}
-
 // Waits for Steam's Steam Guard email and submits its code to a pending sign-in. Resolves with
 // { submitted: true } or { submitted: false, note } where note says why the user must type the
 // code. Only emails received since `since` are used, so an older code is never submitted.
 async function submitEmailCode(pendingId, mail, since) {
   const deadline = Date.now() + STEAM_CODE_WAIT_MS;
-  while (Date.now() < deadline) {
-    await sleep(STEAM_CODE_POLL_MS);
-    let code;
-    try {
-      code = await withMailbox(mail, (client) =>
-        newestAcrossFolders(client, mail, since, utils.extractSteamGuardCode),
-      );
-    } catch (error) {
-      return { submitted: false, note: `Could not read the mailbox: ${mailErrorText(error)}.` };
+  const box = mailboxSession(mail);
+  try {
+    while (Date.now() < deadline) {
+      let code;
+      try {
+        code = await box.check((client) => newestAcrossFolders(client, mail, since, utils.extractSteamGuardCode));
+      } catch (error) {
+        return { submitted: false, note: `Could not read the mailbox: ${mailErrorText(error)}.` };
+      }
+      if (code) {
+        try {
+          await steamAuth.submitCode(pendingId, code);
+          return { submitted: true };
+        } catch (error) {
+          return { submitted: false, note: `The code from the email was not accepted: ${error.message}` };
+        }
+      }
+      await sleep(STEAM_CODE_POLL_MS);
     }
-    if (!code) continue;
-    try {
-      await steamAuth.submitCode(pendingId, code);
-      return { submitted: true };
-    } catch (error) {
-      return { submitted: false, note: `The code from the email was not accepted: ${error.message}` };
-    }
+  } finally {
+    await box.close();
   }
   const report = await mailboxReport(mail, since);
   return { submitted: false, note: `No Steam Guard email reached the mailbox in time. ${report}` };
@@ -399,12 +446,15 @@ async function submitEmailCode(pendingId, mail, since) {
 // cannot be read or no code arrives in time.
 async function waitForMailCode(mail, since) {
   const deadline = Date.now() + STEAM_CODE_WAIT_MS;
-  while (Date.now() < deadline) {
-    await sleep(STEAM_CODE_POLL_MS);
-    const code = await withMailbox(mail, (client) =>
-      newestAcrossFolders(client, mail, since, utils.extractSteamGuardCode),
-    );
-    if (code) return code;
+  const box = mailboxSession(mail);
+  try {
+    while (Date.now() < deadline) {
+      const code = await box.check((client) => newestAcrossFolders(client, mail, since, utils.extractSteamGuardCode));
+      if (code) return code;
+      await sleep(STEAM_CODE_POLL_MS);
+    }
+  } finally {
+    await box.close();
   }
   throw new Error("No Steam Guard email reached the mailbox in time.");
 }
@@ -433,13 +483,16 @@ async function recentGuardCodes(mail, windowMs) {
         const lock = await client.getMailboxLock(folder);
         try {
           const uids = (await client.search({ from: "steampowered.com", since: new Date(since) }, { uid: true })) || [];
-          for (const uid of uids.slice(-RECENT_CODE_MAX_MESSAGES).reverse()) {
-            const message = await client.fetchOne(uid, { source: true, internalDate: true }, { uid: true });
-            if (!message || !message.source) continue;
-            const receivedAt = message.internalDate ? new Date(message.internalDate).getTime() : 0;
-            if (!receivedAt || receivedAt < since) continue;
-            const code = utils.extractSteamGuardCode(utils.mailText(message.source.toString("utf8")));
-            if (code) found.push({ code, receivedAt, folder });
+          const recent = uids.slice(-RECENT_CODE_MAX_MESSAGES);
+          // One FETCH for all the messages, not one round trip per message.
+          if (recent.length) {
+            for await (const message of client.fetch(recent.join(","), { source: true, internalDate: true }, { uid: true })) {
+              if (!message || !message.source) continue;
+              const receivedAt = message.internalDate ? new Date(message.internalDate).getTime() : 0;
+              if (!receivedAt || receivedAt < since) continue;
+              const code = utils.extractSteamGuardCode(utils.mailText(message.source.toString("utf8")));
+              if (code) found.push({ code, receivedAt, folder });
+            }
           }
         } finally {
           lock.release();

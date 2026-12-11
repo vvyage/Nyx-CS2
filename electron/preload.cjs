@@ -18,6 +18,9 @@ contextBridge.exposeInMainWorld("sah", {
   vaultUnlock: (password) => ipcRenderer.invoke("vault:unlock", password),
   vaultUnlockRecovery: (code) => ipcRenderer.invoke("vault:unlockRecovery", code),
   vaultLock: () => ipcRenderer.invoke("vault:lock"),
+  clipboardWrite: (text) => ipcRenderer.invoke("clipboard:write", text),
+  clipboardRead: () => ipcRenderer.invoke("clipboard:read"),
+  clipboardClear: () => ipcRenderer.invoke("clipboard:clear"),
   // Tells the main process the user is active, which restarts the idle auto-lock countdown.
   reportActivity: () => ipcRenderer.invoke("vault:activity"),
   // Fired when the vault locks by itself (idle, screen lock, or sleep). Returns an unsubscribe function.

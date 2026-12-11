@@ -8,6 +8,7 @@ import { AccountDrawer } from "./AccountPanel";
 import { Cs2Window, cs2TabFrom } from "./Cs2Window";
 import { Avatar, Badge, Count, Frame, Pill, UpdateButton, errorText, guardNotice, isClear, signInBlock, signInHint, useCooldownClock } from "./shared";
 import { Icon } from "./Icon";
+import { copyToClipboard } from "./clipboard";
 import { CommandPalette, ShortcutsDialog, type PaletteCommand } from "./CommandPalette";
 
 // The same bundle serves the main window and the CS2 settings window (?cs2=<id>).
@@ -18,6 +19,16 @@ const cs2Id = params.get("cs2");
 const SIGNING_IN_MESSAGE = "Signing in to Steam. This can take up to a minute.";
 const SIGNUP_NEXT_STEP =
   "Next: open Steam, sign in to this account, and tick 'Remember my password'.";
+// Toolbar notices clear after NOTICE_MS, or longer for long text (noticeDuration). The last
+// NOTICE_FADE_MS of that is a fade out.
+const NOTICE_MS = 3500;
+const NOTICE_FADE_MS = 300;
+const NOTICE_MAX_MS = 9000;
+
+// Reading time for a notice: at least NOTICE_MS, plus time for each character past the short ones.
+function noticeDuration(text: string): number {
+  return Math.min(NOTICE_MAX_MS, Math.max(NOTICE_MS, 2000 + text.length * 35));
+}
 
 export function App() {
   // Colors come from the saved settings. Every Nyx window applies them, so the CS2 window matches.
@@ -142,10 +153,29 @@ function rank(status: ReturnType<typeof displayStatus>): number {
 function Dashboard() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const now = useCooldownClock(accounts);
-  // The account whose drawer is open over the account list, or null.
+  // The account shown in the drawer beside the account list, or null when none is selected.
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // The toolbar notice fades out and clears after NOTICE_MS. The last NOTICE_FADE_MS are the fade.
+  const [noticeFading, setNoticeFading] = useState(false);
+  // While the cursor is on the notice it stays put and brightens. The timer starts again on leave.
+  const [noticeHover, setNoticeHover] = useState(false);
+  useEffect(() => {
+    if (!error && !notice) return;
+    if (noticeHover) return;
+    const ms = noticeDuration([error, notice].filter(Boolean).join(" "));
+    setNoticeFading(false);
+    const fade = window.setTimeout(() => setNoticeFading(true), ms - NOTICE_FADE_MS);
+    const clear = window.setTimeout(() => {
+      setError(null);
+      setNotice(null);
+    }, ms);
+    return () => {
+      window.clearTimeout(fade);
+      window.clearTimeout(clear);
+    };
+  }, [error, notice, noticeHover]);
   const [busy, setBusy] = useState(false);
   // The card whose CS2 options menu is open, or null.
   const [cs2MenuId, setCs2MenuId] = useState<string | null>(null);
@@ -315,9 +345,9 @@ function Dashboard() {
     }
   }
 
-  // Clicking the open account's card closes the drawer; any other card opens its drawer.
+  // Clicking a card shows that account in the drawer.
   function openAccount(id: string) {
-    setSelectedId((current) => (current === id ? null : id));
+    setSelectedId(id);
   }
 
   // Runs one entry of the CS2 options menu. Import reads Steam's files directly; the others open the window.
@@ -452,8 +482,8 @@ function Dashboard() {
 
   async function copySignupValue(text: string, what: string) {
     try {
-      await navigator.clipboard.writeText(text);
-      setNotice(`${what} copied.`);
+      await copyToClipboard(text);
+      setNotice(`${what} copied. Clears from the clipboard in 1 min.`);
     } catch (e) {
       setError(errorText(e));
     }
@@ -796,7 +826,16 @@ function Dashboard() {
             <Count icon="help" value={counts.unknown} label="unknown" tone="muted" />
           </div>
           {(error || notice) && (
-            <div className={`toolbar-notice${error ? " error" : ""}`} role="status" title={error ?? notice ?? undefined}>
+            <div
+              className={`toolbar-notice${error ? " error" : ""}${noticeFading ? " fading" : ""}${noticeHover ? " hovered" : ""}`}
+              role="status"
+              aria-label={error ?? notice ?? undefined}
+              onMouseEnter={() => {
+                setNoticeHover(true);
+                setNoticeFading(false);
+              }}
+              onMouseLeave={() => setNoticeHover(false)}
+            >
               <span>{error ?? notice}</span>
               <button
                 className="icon-btn small"
@@ -1462,8 +1501,14 @@ function Dashboard() {
         </div>
       )}
       </div>
-      {selectedAccount && !settingsOpen && (
-        <AccountDrawer account={selectedAccount} now={now} onAccounts={setAccounts} onClose={() => setSelectedId(null)} />
+      {!settingsOpen && (
+        <AccountDrawer
+          account={selectedAccount}
+          now={now}
+          onAccounts={setAccounts}
+          onRemoved={() => setSelectedId(null)}
+          onNotice={setNotice}
+        />
       )}
       </div>
     </div>
