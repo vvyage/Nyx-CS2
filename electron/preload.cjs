@@ -3,20 +3,36 @@
 // Narrow API surface: the renderer cannot reach Node or arbitrary IPC channels.
 contextBridge.exposeInMainWorld("sah", {
   listAccounts: () => ipcRenderer.invoke("accounts:list"),
-  addAccount: (input) => ipcRenderer.invoke("accounts:add", input),
   importRemembered: () => ipcRenderer.invoke("accounts:importRemembered"),
   removeAccount: (id) => ipcRenderer.invoke("accounts:remove", id),
-  setManual: (id, expiresAtIso) => ipcRenderer.invoke("accounts:setManual", id, expiresAtIso),
+  // Removes the account and keeps sync from Steam from adding it back.
+  hideAccount: (id) => ipcRenderer.invoke("accounts:hide", id),
+  // Lets a hidden account be added by sync again. Resolves with the saved settings.
+  unhideAccount: (steamId64) => ipcRenderer.invoke("accounts:unhide", steamId64),
+  // Fetches pictures for hidden accounts that have none. Resolves with the saved settings.
+  fillHiddenPictures: () => ipcRenderer.invoke("accounts:fillHiddenPictures"),
   setNotes: (id, text) => ipcRenderer.invoke("accounts:setNotes", id, text),
   setCompetitive: (id, unlocked) => ipcRenderer.invoke("accounts:setCompetitive", id, unlocked),
   clearCooldown: (id) => ipcRenderer.invoke("accounts:clearCooldown", id),
   refreshCooldown: (id) => ipcRenderer.invoke("accounts:refreshOne", id),
   refreshAllCooldowns: () => ipcRenderer.invoke("accounts:refreshAll"),
   signIn: (steamId64) => ipcRenderer.invoke("steam:signIn", steamId64),
+  // Steam profile editor (Personalize).
+  getProfile: (id) => ipcRenderer.invoke("profile:get", id),
+  pickProfileAvatar: () => ipcRenderer.invoke("profile:pickAvatar"),
+  saveProfile: (id, input) => ipcRenderer.invoke("profile:save", id, input),
+  clearNameHistory: (id) => ipcRenderer.invoke("profile:clearNameHistory", id),
+  applyProfile: (ids, input) => ipcRenderer.invoke("profile:applyToAccounts", ids, input),
   vaultStatus: () => ipcRenderer.invoke("vault:status"),
   vaultSetup: (password) => ipcRenderer.invoke("vault:setup", password),
   vaultUnlock: (password) => ipcRenderer.invoke("vault:unlock", password),
   vaultUnlockRecovery: (code) => ipcRenderer.invoke("vault:unlockRecovery", code),
+  vaultResetPassword: (password) => ipcRenderer.invoke("vault:resetPassword", password),
+  vaultUnlockHello: () => ipcRenderer.invoke("vault:unlockHello"),
+  vaultHelloSetup: (password) => ipcRenderer.invoke("vault:helloSetup", password),
+  vaultHelloAvailable: () => ipcRenderer.invoke("vault:helloAvailable"),
+  vaultHelloEnable: () => ipcRenderer.invoke("vault:helloEnable"),
+  vaultHelloDisable: () => ipcRenderer.invoke("vault:helloDisable"),
   vaultLock: () => ipcRenderer.invoke("vault:lock"),
   clipboardWrite: (text) => ipcRenderer.invoke("clipboard:write", text),
   clipboardRead: () => ipcRenderer.invoke("clipboard:read"),
@@ -49,7 +65,6 @@ contextBridge.exposeInMainWorld("sah", {
   cs2CancelLaunchOptions: (id) => ipcRenderer.invoke("cs2:cancelLaunchOptions", id),
   // Opens (or re-targets) the CS2 window across the top of the main window.
   cs2Open: (id, tab) => ipcRenderer.invoke("cs2:open", id, tab),
-  cs2Close: () => ipcRenderer.invoke("cs2:close"),
   // Fired in the CS2 window when the main window asks for another account.
   onCs2Select: (callback) => {
     const listener = (_event, id) => callback(id);
@@ -73,6 +88,10 @@ contextBridge.exposeInMainWorld("sah", {
   getMailSettings: () => ipcRenderer.invoke("mail:get"),
   saveMailSettings: (input) => ipcRenderer.invoke("mail:save", input),
   clearMailSettings: () => ipcRenderer.invoke("mail:clear"),
+  // Steam Web API key for profile sync. The status is null while the vault is locked.
+  getSteamKeyStatus: () => ipcRenderer.invoke("steamKey:status"),
+  saveSteamKey: (key) => ipcRenderer.invoke("steamKey:save", key),
+  clearSteamKey: () => ipcRenderer.invoke("steamKey:clear"),
   getGuardCode: () => ipcRenderer.invoke("mail:guardCode"),
   getRecentGuardCodes: () => ipcRenderer.invoke("mail:recentCodes"),
   getAccountPassword: (id) => ipcRenderer.invoke("accounts:password", id),
@@ -87,6 +106,14 @@ contextBridge.exposeInMainWorld("sah", {
   },
   getCooldownProgress: () => ipcRenderer.invoke("cooldowns:progressState"),
   minimizeWindow: () => ipcRenderer.invoke("window:minimize"),
+  toggleMaximize: () => ipcRenderer.invoke("window:toggleMaximize"),
+  // Fired when the dashboard is maximized or restored. Returns an unsubscribe function.
+  onMaximizeChange: (callback) => {
+    const listener = (_event, maximized) => callback(maximized === true);
+    ipcRenderer.on("window:maximized", listener);
+    return () => ipcRenderer.removeListener("window:maximized", listener);
+  },
+  toggleFullscreen: () => ipcRenderer.invoke("window:toggleFullscreen"),
   closeWindow: () => ipcRenderer.invoke("window:close"),
   // Shows the window once it has mounted. Resolves when the call is handled.
   revealWindow: () => ipcRenderer.invoke("window:reveal"),

@@ -5,6 +5,8 @@ const crypto = require("node:crypto");
 const { execFile, execFileSync } = require("node:child_process");
 const steamClient = require("./steamClient.cjs");
 const cooldownFetcher = require("./cooldownFetcher.cjs");
+const profileEditor = require("./profileEditor.cjs");
+const profileForm = require("./profileForm.cjs");
 const steamAuth = require("./steamAuth.cjs");
 const signupHelper = require("./signupHelper.cjs");
 const signupUtils = require("./signupUtils.cjs");
@@ -17,7 +19,8 @@ const SteamUser = require("steam-user");
 const { createFreeLicenseRequester } = require("./freeLicense.cjs");
 const { findEndedCooldowns } = require("./notifyRules.cjs");
 const { createTokenVault } = require("./tokenVault.cjs");
-const { parseSteamIdInput, fetchProfileSummary } = require("./steamProfile.cjs");
+const windowsHello = require("./windowsHello.cjs");
+const { fetchProfileSummary, fetchSummariesViaWebApi } = require("./steamProfile.cjs");
 const { autoUpdater } = require("electron-updater");
 const { createUpdater } = require("./updater.cjs");
 
@@ -121,7 +124,12 @@ app.on("web-contents-created", (_event, contents) => {
 let tokenVaultInstance = null;
 function tokenVault() {
   if (!tokenVaultInstance) {
-    tokenVaultInstance = createTokenVault(path.join(app.getPath("userData"), "vault.json"));
+    tokenVaultInstance = createTokenVault(path.join(app.getPath("userData"), "vault.json"), {
+      available: windowsHello.available,
+      enroll: windowsHello.enroll,
+      sign: windowsHello.sign,
+      remove: windowsHello.remove,
+    });
   }
   return tokenVaultInstance;
 }
@@ -237,6 +245,42 @@ function loadAccounts() {
 
 function saveAccounts(accounts) {
   writeFileAtomic(storePath(), JSON.stringify(accounts, null, 2));
+}
+
+// Accounts the user hid ({ steamId64, name }). Sync from Steam skips them until the user adds them again.
+function hiddenSteamIds() {
+  return settingsStore.loadSettings(settingsPath()).hiddenSteamIds;
+}
+
+// Takes an account off the hidden list, if it is there. Used when the user adds it on purpose.
+function showSteamId(steamId64) {
+  const hidden = hiddenSteamIds();
+  if (!hidden.some((item) => item.steamId64 === steamId64)) return;
+  settingsStore.saveSettings(settingsPath(), {
+    hiddenSteamIds: hidden.filter((item) => item.steamId64 !== steamId64),
+  });
+}
+
+// Removes one account with its saved login, CS2 backups, and cookie session. Returns the remaining accounts.
+// An account with a saved token can only be removed while the vault is open, so its encrypted
+// refresh token is dropped with it and never left orphaned in the vault.
+async function dropAccount(id) {
+  const accounts = loadAccounts();
+  const removed = accounts.find((item) => item.id === id);
+  if (removed && removed.tokenSaved) {
+    if (!tokenVault().isUnlocked()) {
+      throw new Error("Unlock the vault before removing an account with a saved login.");
+    }
+    tokenVault().removeToken(removed.steamId64);
+  }
+  if (removed) {
+    cs2Config.removeStore(cs2StorePath(), removed.steamId64);
+    // Drops the account's Steam cookies from the app's session storage.
+    await cooldownFetcher.forgetSession(removed.steamId64).catch(() => {});
+  }
+  const remaining = accounts.filter((item) => item.id !== id);
+  saveAccounts(remaining);
+  return remaining;
 }
 
 // Adds Steam's local view (persona name, login name, remembered flag) to each account.
@@ -359,10 +403,13 @@ function newAccount(steamId64, profile) {
   };
 }
 
-const PROFILE_ATTEMPTS = 3;
+const PROFILE_ATTEMPTS = 4;
 const PROFILE_RETRY_MS = 1500;
-// HTTP 429 means Steam wants a longer pause before the next request.
-const PROFILE_RATE_LIMIT_RETRY_MS = 3000;
+// HTTP 429 means Steam wants a longer pause before the next request. The waits grow with
+// each retry, and a Retry-After header from Steam takes precedence when it is longer.
+const PROFILE_RATE_LIMIT_RETRY_MS = [5000, 15000, 30000];
+// Pause between accounts, so a long sync does not send a burst of requests.
+const PROFILE_SPACING_MS = 1500;
 
 // Reads the public profile, retrying on transient failures. Each failed attempt is
 // logged with its reason (SteamID only). A failed lookup keeps the previous name and avatar.
@@ -376,13 +423,18 @@ async function lookupProfile(steamId64, report = () => {}, status = {}) {
       const profile = await fetchProfileSummary(steamId64);
       if (profile) return profile;
       reason = "no profile data";
+      status.rateLimited = false;
       console.warn(`[profile] ${steamId64}: attempt ${attempt} returned no profile data`);
     } catch (error) {
       console.warn(`[profile] ${steamId64}: attempt ${attempt} failed: ${error.message}`);
       const rateLimited = error.message.includes("HTTP 429");
       reason = rateLimited ? "Steam rate limit" : "request failed";
       status.reason = error.message;
-      if (rateLimited) delayMs = PROFILE_RATE_LIMIT_RETRY_MS;
+      status.rateLimited = rateLimited;
+      if (rateLimited) {
+        const step = PROFILE_RATE_LIMIT_RETRY_MS[Math.min(attempt - 1, PROFILE_RATE_LIMIT_RETRY_MS.length - 1)];
+        delayMs = Math.max(step, error.retryAfterMs || 0);
+      }
     }
     if (attempt < PROFILE_ATTEMPTS) {
       report(`${reason}, retrying in ${delayMs / 1000} s (attempt ${attempt + 1} of ${PROFILE_ATTEMPTS})`);
@@ -394,10 +446,41 @@ async function lookupProfile(steamId64, report = () => {}, status = {}) {
 
 // Fetches the public profile of each account, one at a time, reporting each step to the
 // progress panel. Returns how many accounts had their name or avatar updated.
+// When Steam still rate-limits after an account's retries, the remaining accounts are not
+// queried in this run: more requests only extend the limit. They keep their names and avatars.
 async function refreshProfiles(accounts) {
+  // With a Steam Web API key (needs the vault unlocked), one request covers every account.
+  // If that fails, the public profile pages are used below.
+  const apiKey = tokenVault().isUnlocked() ? tokenVault().getSteamApiKey() : null;
+  if (apiKey && accounts.length > 0) {
+    try {
+      setRefreshProgress({ done: 0, currentName: null, phase: "Fetching profiles from the Steam Web API" });
+      const found = await fetchSummariesViaWebApi(accounts.map((account) => account.steamId64), apiKey);
+      let updatedByApi = 0;
+      for (const account of accounts) {
+        const label = account.name || account.steamId64;
+        const profile = found.get(account.steamId64);
+        if (profile && (profile.profileName || profile.avatarUrl)) {
+          if (profile.profileName) account.name = profile.profileName;
+          if (profile.avatarUrl) account.avatarUrl = profile.avatarUrl;
+          updatedByApi += 1;
+          addProgressLog(`${label}: profile updated`);
+        } else {
+          addProgressLog(`${label}: no profile data (Steam Web API), kept previous name and avatar`);
+        }
+      }
+      setRefreshProgress({ done: accounts.length });
+      console.info(`[profile] Web API refreshed ${updatedByApi} of ${accounts.length} accounts`);
+      return updatedByApi;
+    } catch (error) {
+      console.warn(`[profile] Steam Web API failed: ${error.message}`);
+      addProgressLog(`Steam Web API failed (${error.message}), using the public profile pages`);
+    }
+  }
   let updated = 0;
   for (const [index, account] of accounts.entries()) {
     const label = account.name || account.steamId64;
+    if (index > 0) await new Promise((resolve) => setTimeout(resolve, PROFILE_SPACING_MS));
     setRefreshProgress({ done: index, currentName: label, phase: `Fetching profile ${index + 1} of ${accounts.length}` });
     const status = {};
     const profile = await lookupProfile(account.steamId64, (note) => setProgressPhase(`${label}: ${note}`), status);
@@ -411,10 +494,29 @@ async function refreshProfiles(accounts) {
       const why = status.reason ? ` (${status.reason})` : "";
       addProgressLog(`${label}: no profile data${why}, kept previous name and avatar`);
     }
+    if (status.rateLimited) {
+      const rest = accounts.length - index - 1;
+      if (rest > 0) {
+        addProgressLog(`Steam is rate limiting: skipped ${rest} more profile${rest === 1 ? "" : "s"} this run. Sync again later.`);
+        setRefreshProgress({ done: accounts.length });
+      }
+      break;
+    }
     setRefreshProgress({ done: index + 1 });
   }
   console.info(`[profile] refreshed ${updated} of ${accounts.length} accounts`);
   return updated;
+}
+
+// After a save on Steam, store the new name on the account and refresh the list at once.
+// avatarUrl is the new picture from Steam's upload answer, or null when the picture did not change.
+// No extra profile read is made: a read right after an upload is rate-limited by Steam.
+function recordSavedProfile(id, personaName, avatarUrl) {
+  updateAccount(id, (account) => {
+    account.name = personaName;
+    if (avatarUrl) account.avatarUrl = avatarUrl;
+  });
+  notifyRenderer();
 }
 
 // Loads, changes, and saves one account, so long fetches do not overwrite other edits.
@@ -470,6 +572,13 @@ async function prepareSavedLogin(account) {
   }
 }
 
+// Profile edits need the saved login's web session. Throws the reason when it is not usable.
+async function requireProfileLogin(account) {
+  if (!account.tokenSaved) throw new Error("Save the login first. Profile edits use it.");
+  const failure = await prepareSavedLogin(account);
+  if (failure) throw new Error(failure);
+}
+
 // Reads one account: applies its saved login, then reads the matchmaking page. Accounts
 // without a saved login cannot be read. Returns null when an automatic run should skip the
 // account quietly (vault locked); a manual run gets the reason.
@@ -488,16 +597,24 @@ async function readAccountCooldown(account, manual, step = () => {}) {
 }
 
 // One-line summary of a read for the progress log.
+// Text and expiry time (ms, or null) of a read for the progress log. The renderer formats the time.
 function describeResult(result) {
-  if (result.status === "unknown") return `unknown: ${result.reason}`.slice(0, 160);
-  if (result.expiresAt) return `${result.status} until ${new Date(result.expiresAt).toLocaleString()}`;
-  return result.status;
+  if (result.status === "unknown") return { text: `unknown: ${result.reason}`.slice(0, 160), until: null };
+  const until = result.expiresAt ? new Date(result.expiresAt).getTime() : NaN;
+  return { text: result.status, until: Number.isFinite(until) ? until : null };
 }
 
-let refreshRunning = null;
-// True while a Steam sync runs. Refreshes wait for it and syncs wait for refreshes.
-let syncRunning = false;
-const PROGRESS_LOG_LIMIT = 8;
+// Steam syncs and cooldown checks run one at a time, in the order they were requested.
+let operationTail = Promise.resolve();
+// The full cooldown check that is waiting or running, so extra clicks share it instead of queuing more.
+let pendingRefreshAll = null;
+const PROGRESS_LOG_LIMIT = 200;
+
+function queueOperation(task) {
+  const run = operationTail.then(task);
+  operationTail = run.catch(() => {});
+  return run;
+}
 // Progress of the running refresh or sync, shown in the dashboard. running=false when idle.
 // phase is the current step; log holds the most recent step results.
 let refreshProgress = { kind: "idle", running: false, done: 0, total: 0, currentName: null, phase: null, log: [] };
@@ -511,23 +628,29 @@ function setProgressPhase(phase) {
   setRefreshProgress({ phase });
 }
 
-function addProgressLog(text) {
-  const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  setRefreshProgress({ log: [...refreshProgress.log, `${time}  ${text}`].slice(-PROGRESS_LOG_LIMIT) });
+// Adds a step result to the progress log, stamped with the time it happened. until is an optional expiry (ms).
+function addProgressLog(text, until = null) {
+  setRefreshProgress({ log: [...refreshProgress.log, { at: Date.now(), text, until }].slice(-PROGRESS_LOG_LIMIT) });
 }
 
-// Reads the matchmaking page for every account with a saved login, one
-// at a time. Runs are serialized so the auto timer and a manual click never overlap.
+// Queues a cooldown check behind any Steam sync or check already running. Each run starts after the
+// previous one finishes, so the auto timer, a manual click, and a sync never overlap.
 function refreshCooldowns(onlyId = null) {
-  if (syncRunning) return Promise.reject(new Error("Wait for the Steam sync to finish."));
-  // A single-account check queues a new run after the active one. Joining the active run
-  // could miss the account if that run already passed it.
-  if (refreshRunning) {
-    if (!onlyId) return refreshRunning;
-    const after = () => refreshCooldowns(onlyId);
-    return refreshRunning.then(after, after);
+  if (!onlyId && pendingRefreshAll) return pendingRefreshAll;
+  const run = queueOperation(() => runCooldownCheck(onlyId));
+  if (!onlyId) {
+    pendingRefreshAll = run;
+    const clear = () => {
+      if (pendingRefreshAll === run) pendingRefreshAll = null;
+    };
+    run.then(clear, clear);
   }
-  refreshRunning = (async () => {
+  return run;
+}
+
+// Reads the matchmaking page for every account with a saved login, one at a time.
+async function runCooldownCheck(onlyId) {
+  try {
     // Decide the work list first so the progress total is known up front.
     const targets = [];
     for (const account of loadAccounts()) {
@@ -557,7 +680,8 @@ function refreshCooldowns(onlyId = null) {
         );
         if (result) {
           storePageResult(account.id, result);
-          addProgressLog(`${label}: ${describeResult(result)}`);
+          const described = describeResult(result);
+          addProgressLog(`${label}: ${described.text}`, described.until);
           if (result.status === "unknown") reportCheckFailure(account.id, label, result.reason);
           else announcedFailures.delete(account.id);
           try {
@@ -581,12 +705,10 @@ function refreshCooldowns(onlyId = null) {
       setRefreshProgress({ done: refreshProgress.done + 1 });
       notifyRenderer();
     }
-  })().finally(() => {
-    refreshRunning = null;
+  } finally {
     setRefreshProgress({ kind: "idle", running: false, currentName: null, phase: null });
     notifyRenderer();
-  });
-  return refreshRunning;
+  }
 }
 
 // Locks the vault: drops the key, cancels pending sign-ins and signups, closes the panel and
@@ -649,84 +771,123 @@ function registerIpc() {
   ipcMain.handle("cooldowns:progressState", async () => refreshProgress);
 
   // Accepts a SteamID64 or a steamcommunity.com/profiles/ link.
-  ipcMain.handle("accounts:add", async (_event, input) => {
-    const text = requireString(input && input.steamId64, "SteamID64 or profile link", 300);
-    const steamId64 = parseSteamIdInput(text);
-    if (!steamId64) {
-      throw new Error(
-        "Enter a 17-digit SteamID64 or a steamcommunity.com/profiles/ link. Vanity /id/ links are not supported.",
-      );
-    }
-    const accounts = loadAccounts();
-    if (accounts.some((item) => item.steamId64 === steamId64)) {
-      throw new Error("That account is already added.");
-    }
-    const profile = await lookupProfile(steamId64);
-    accounts.push(newAccount(steamId64, profile));
-    saveAccounts(accounts);
-    return respond(accounts);
-  });
 
   // Adds every account Steam remembers on this machine that is not tracked yet,
   // then refreshes names and avatars for all accounts.
-  ipcMain.handle("accounts:importRemembered", async () => {
-    if (refreshRunning) throw new Error("Wait for the cooldown check to finish.");
-    if (syncRunning) throw new Error("A Steam sync is already running.");
-    syncRunning = true;
-    setRefreshProgress({
-      kind: "sync",
-      running: true,
-      done: 0,
-      total: 0,
-      currentName: null,
-      phase: "Reading the accounts Steam remembers on this machine",
-      log: [],
-    });
-    try {
-      const accounts = loadAccounts();
-      const remembered = await steamClient.listRememberedAccounts();
-      addProgressLog(`Steam remembers ${remembered.length} account${remembered.length === 1 ? "" : "s"} on this machine`);
-      for (const user of remembered) {
-        if (!accounts.some((item) => item.steamId64 === user.steamId64)) {
-          const added = newAccount(user.steamId64, { profileName: user.personaName || user.accountName });
-          accounts.push(added);
-          addProgressLog(`Added ${added.name}`);
+  // Waits in the queue behind a running cooldown check, if there is one.
+  ipcMain.handle("accounts:importRemembered", async () =>
+    queueOperation(async () => {
+      setRefreshProgress({
+        kind: "sync",
+        running: true,
+        done: 0,
+        total: 0,
+        currentName: null,
+        phase: "Reading the accounts Steam remembers on this machine",
+        log: [],
+      });
+      try {
+        const accounts = loadAccounts();
+        const remembered = await steamClient.listRememberedAccounts();
+        addProgressLog(`Steam remembers ${remembered.length} account${remembered.length === 1 ? "" : "s"} on this machine`);
+        const hidden = hiddenSteamIds();
+        let skipped = 0;
+        let namesFilled = false;
+        for (const user of remembered) {
+          const entry = hidden.find((item) => item.steamId64 === user.steamId64);
+          if (entry) {
+            // Hidden accounts hidden before names were kept get the name Steam reports.
+            if (!entry.name && user.personaName) {
+              entry.name = user.personaName;
+              namesFilled = true;
+            }
+            skipped += 1;
+            continue;
+          }
+          if (!accounts.some((item) => item.steamId64 === user.steamId64)) {
+            const added = newAccount(user.steamId64, { profileName: user.personaName || user.accountName });
+            accounts.push(added);
+            addProgressLog(`Added ${added.name}`);
+          }
         }
+        if (namesFilled) settingsStore.saveSettings(settingsPath(), { hiddenSteamIds: hidden });
+        if (skipped) addProgressLog(`Skipped ${skipped} hidden account${skipped === 1 ? "" : "s"}`);
+        setRefreshProgress({ total: accounts.length });
+        const updated = await refreshProfiles(accounts);
+        setProgressPhase("Saving accounts");
+        saveAccounts(accounts);
+        addProgressLog(`Sync complete: ${updated} of ${accounts.length} profiles updated`);
+        return respond(accounts);
+      } finally {
+        setRefreshProgress({ kind: "idle", running: false, done: 0, total: 0, currentName: null, phase: null });
+        notifyRenderer();
       }
-      setRefreshProgress({ total: accounts.length });
-      const updated = await refreshProfiles(accounts);
-      setProgressPhase("Saving accounts");
-      saveAccounts(accounts);
-      addProgressLog(`Sync complete: ${updated} of ${accounts.length} profiles updated`);
-      return respond(accounts);
-    } finally {
-      syncRunning = false;
-      setRefreshProgress({ kind: "idle", running: false, done: 0, total: 0, currentName: null, phase: null });
-      notifyRenderer();
-    }
-  });
+    }),
+  );
 
   ipcMain.handle("accounts:remove", async (_event, id) => {
-    const accounts = loadAccounts();
-    const removed = accounts.find((item) => item.id === id);
-    // An account with a saved token can only be removed while the vault is open, so its
-    // encrypted refresh token is dropped with it and never left orphaned in the vault.
-    if (removed && removed.tokenSaved) {
-      if (!tokenVault().isUnlocked()) {
-        throw new Error("Unlock the vault before removing an account with a saved login.");
-      }
-      tokenVault().removeToken(removed.steamId64);
-    }
-    if (removed) {
-      cs2Config.removeStore(cs2StorePath(), removed.steamId64);
-      // Drops the account's Steam cookies from the app's session storage.
-      await cooldownFetcher.forgetSession(removed.steamId64).catch(() => {});
-    }
-    const remaining = accounts.filter((item) => item.id !== id);
-    saveAccounts(remaining);
+    const remaining = await dropAccount(id);
     // The removal may come from the panel window; the main window must drop the card too.
     notifyRenderer();
     return respond(remaining);
+  });
+
+  // Removes the account like Remove, and remembers its SteamID so sync from Steam does not add it back.
+  ipcMain.handle("accounts:hide", async (_event, id) => {
+    const account = requireAccount(loadAccounts(), requireString(id, "Account"));
+    const remaining = await dropAccount(account.id);
+    settingsStore.saveSettings(settingsPath(), {
+      hiddenSteamIds: [
+        ...hiddenSteamIds().filter((item) => item.steamId64 !== account.steamId64),
+        { steamId64: account.steamId64, name: account.name || "", avatarUrl: account.avatarUrl || null },
+      ],
+    });
+    notifyRenderer();
+    return respond(remaining);
+  });
+
+  // Lets a hidden account be added by sync again. Returns the saved settings.
+  ipcMain.handle("accounts:unhide", (_event, steamId64) => {
+    const id = requireString(steamId64, "SteamID64", 20);
+    if (!/^\d{17}$/.test(id)) throw new Error("Hidden accounts are identified by a 17-digit SteamID64.");
+    return settingsStore.saveSettings(settingsPath(), {
+      hiddenSteamIds: hiddenSteamIds().filter((item) => item.steamId64 !== id),
+    });
+  });
+
+  // Hidden accounts saved before pictures were kept have no avatarUrl. Fetches their public profile
+  // once, one at a time, and saves the picture. Returns the saved settings.
+  // A run already in progress is shared, so opening the Accounts tab again does not start a second one.
+  let hiddenPictureFill = null;
+  async function fillHiddenPictures() {
+    const missing = hiddenSteamIds().filter((item) => !item.avatarUrl);
+    for (const [index, item] of missing.entries()) {
+      if (index > 0) await new Promise((resolve) => setTimeout(resolve, PROFILE_SPACING_MS));
+      const status = {};
+      const profile = await lookupProfile(item.steamId64, () => {}, status);
+      if (!profile || !profile.avatarUrl) {
+        // Steam is rate-limiting: stop here, like a sync does, and try again on the next open.
+        if (status.rateLimited) break;
+        continue;
+      }
+      // Re-read the list: the account may have been shown again while the lookups ran.
+      settingsStore.saveSettings(settingsPath(), {
+        hiddenSteamIds: hiddenSteamIds().map((entry) =>
+          entry.steamId64 === item.steamId64
+            ? { ...entry, name: entry.name || profile.profileName || "", avatarUrl: profile.avatarUrl }
+            : entry,
+        ),
+      });
+    }
+    return settingsStore.loadSettings(settingsPath());
+  }
+  ipcMain.handle("accounts:fillHiddenPictures", () => {
+    if (!hiddenPictureFill) {
+      hiddenPictureFill = fillHiddenPictures().finally(() => {
+        hiddenPictureFill = null;
+      });
+    }
+    return hiddenPictureFill;
   });
 
   // CS2 settings backups. Import copies from Steam's userdata folder into Nyx's own store.
@@ -861,6 +1022,42 @@ function registerIpc() {
     return tokenVault().status();
   });
 
+  // Sets a new master password after a recovery-code unlock. Returns the new recovery code once.
+  ipcMain.handle("vault:resetPassword", async (_event, password) => {
+    const result = await tokenVault().resetMasterPassword(requireString(password, "Master password", 200));
+    noteActivity();
+    return { recoveryCode: result.recoveryCode, status: tokenVault().status() };
+  });
+
+  // Windows Hello: enable and disable need the vault unlocked. The unlock signs with the Hello key.
+  ipcMain.handle("vault:unlockHello", async () => {
+    await tokenVault().unlockWithHello();
+    noteActivity();
+    return tokenVault().status();
+  });
+
+  // Lock-screen setup: the master password unlocks the vault and Hello is added in one step.
+  ipcMain.handle("vault:helloSetup", async (_event, password) => {
+    await tokenVault().enableHelloWithPassword(requireString(password, "Master password", 200));
+    noteActivity();
+    return tokenVault().status();
+  });
+
+  // Whether this PC supports Windows Hello. Never prompts.
+  ipcMain.handle("vault:helloAvailable", async () => tokenVault().helloAvailable());
+
+  ipcMain.handle("vault:helloEnable", async () => {
+    await tokenVault().enableHello();
+    noteActivity();
+    return tokenVault().status();
+  });
+
+  ipcMain.handle("vault:helloDisable", async () => {
+    await tokenVault().disableHello();
+    noteActivity();
+    return tokenVault().status();
+  });
+
   ipcMain.handle("vault:lock", async () => lockVault("manual"));
 
   // Clipboard access goes through the main process. The renderer's navigator.clipboard is
@@ -930,6 +1127,8 @@ function registerIpc() {
         targetId = existing.id;
       } else {
         const created = newAccount(result.steamId64, await lookupProfile(result.steamId64));
+        // Signing in to a new account on purpose adds it, so it leaves the hidden list.
+        showSteamId(result.steamId64);
         accounts.push(created);
         saveAccounts(accounts);
         // Only accounts created by signup get the saved launch options automatically.
@@ -984,23 +1183,6 @@ function registerIpc() {
   });
 
   // Manual fallback: the renderer sends an absolute UTC ISO string.
-  ipcMain.handle("accounts:setManual", async (_event, id, expiresAtIso) => {
-    const accounts = loadAccounts();
-    const account = requireAccount(accounts, id);
-    const ms = Date.parse(requireString(expiresAtIso, "Expiry", 40));
-    if (!Number.isFinite(ms)) {
-      throw new Error("Expiry is not a valid date/time.");
-    }
-    account.cooldown = {
-      source: "manual",
-      expiresAt: new Date(ms).toISOString(),
-      parsedStatus: null,
-      reason: "Entered manually.",
-      checkedAt: new Date().toISOString(),
-    };
-    saveAccounts(accounts);
-    return respond(accounts);
-  });
 
   // Free-text notes for one account. Empty text clears them. Stored in accounts.json only.
   ipcMain.handle("accounts:setNotes", async (_event, id, text) => {
@@ -1031,6 +1213,107 @@ function registerIpc() {
     requireAccount(accounts, id).cooldown = null;
     saveAccounts(accounts);
     return respond(accounts);
+  });
+
+  // Steam profile editor (Personalize). Each call applies the account's saved login first.
+  ipcMain.handle("profile:get", async (_event, id) => {
+    const account = requireAccount(loadAccounts(), requireString(id, "Account"));
+    await requireProfileLogin(account);
+    return profileEditor.getProfile(account.steamId64);
+  });
+
+  // Opens a picture file and returns it as a data URL so the renderer can crop it. The original
+  // is not sent to Steam; the cropped square is. Checked before the bytes are read, so a huge
+  // file is refused without loading it.
+  ipcMain.handle("profile:pickAvatar", async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: "Choose a profile picture",
+      properties: ["openFile"],
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif"] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const filePath = result.filePaths[0];
+    const size = (await fs.promises.stat(filePath)).size;
+    if (size > profileForm.AVATAR_SOURCE_MAX_BYTES) throw new Error("That picture is too large. Choose a smaller file.");
+    const picture = profileForm.prepareSource(await fs.promises.readFile(filePath));
+    return {
+      name: path.basename(filePath),
+      dataUrl: `data:${picture.mime};base64,${picture.buffer.toString("base64")}`,
+    };
+  });
+
+  ipcMain.handle("profile:save", async (_event, id, input) => {
+    const account = requireAccount(loadAccounts(), requireString(id, "Account"));
+    await requireProfileLogin(account);
+    const values = profileForm.cleanProfileInput(input);
+    const avatar = input && input.avatarDataUrl ? profileForm.avatarFromDataUrl(input.avatarDataUrl) : null;
+    try {
+      const saved = await profileEditor.saveProfile(account.steamId64, values, avatar);
+      recordSavedProfile(account.id, values.personaName, saved.avatarUrl);
+      return { message: saved.message };
+    } catch (error) {
+      if (error && error.textSaved) recordSavedProfile(account.id, values.personaName, null);
+      throw error;
+    }
+  });
+
+  ipcMain.handle("profile:clearNameHistory", async (_event, id) => {
+    const account = requireAccount(loadAccounts(), requireString(id, "Account"));
+    await requireProfileLogin(account);
+    return profileEditor.clearNameHistory(account.steamId64);
+  });
+
+  // Applies a nickname, summary (only when input.summary is a string), and/or picture to several
+  // accounts, one after another. Real name is always kept; the summary is kept unless set. Returns
+  // one result per account. A failure on one account does not stop the others.
+  ipcMain.handle("profile:applyToAccounts", async (_event, ids, input) => {
+    if (!Array.isArray(ids) || ids.length === 0) throw new Error("Choose at least one account.");
+    if (ids.length > 50) throw new Error("Choose 50 accounts or fewer at a time.");
+    const setSummary = Boolean(input) && typeof input.summary === "string";
+    const cleaned = profileForm.cleanProfileInput({
+      personaName: input && input.personaName,
+      realName: "",
+      summary: setSummary ? input.summary : "",
+    });
+    const { personaName } = cleaned;
+    const values = setSummary ? { personaName, summary: cleaned.summary } : { personaName };
+    const avatar = input && input.avatarDataUrl ? profileForm.avatarFromDataUrl(input.avatarDataUrl) : null;
+    const accounts = loadAccounts();
+    const results = [];
+    const uniqueIds = [...new Set(ids)];
+    for (const [index, id] of uniqueIds.entries()) {
+      const account = accounts.find((item) => item.id === id);
+      if (!account) {
+        results.push({ id, name: id, ok: false, message: "Account not found." });
+        continue;
+      }
+      // Pause between accounts, like a sync, so a batch does not send a burst of requests.
+      if (index > 0) await new Promise((resolve) => setTimeout(resolve, PROFILE_SPACING_MS));
+      try {
+        await requireProfileLogin(account);
+        const saved = await profileEditor.saveProfile(account.steamId64, values, avatar);
+        recordSavedProfile(id, personaName, saved.avatarUrl);
+        results.push({ id, name: personaName, ok: true, message: saved.message });
+      } catch (error) {
+        if (error && error.textSaved) recordSavedProfile(id, personaName, null);
+        const message = error instanceof Error ? error.message : String(error);
+        results.push({ id, name: account.name, ok: false, message });
+        // Steam is rate-limiting: stop, and report the rest as not applied so they can be retried.
+        if (message.includes("HTTP 429")) {
+          for (const skippedId of uniqueIds.slice(index + 1)) {
+            const skipped = accounts.find((item) => item.id === skippedId);
+            results.push({
+              id: skippedId,
+              name: skipped ? skipped.name : skippedId,
+              ok: false,
+              message: "Not applied: Steam rate limit. Try again later.",
+            });
+          }
+          break;
+        }
+      }
+    }
+    return results;
   });
 
   ipcMain.handle("steam:signIn", async (_event, steamId64) => {
@@ -1069,6 +1352,28 @@ function registerIpc() {
   ipcMain.handle("mail:clear", async () => {
     if (tokenVault().isUnlocked()) tokenVault().removeMailSettings();
     return { ok: true };
+  });
+
+  // Steam Web API key for profile sync. Only whether one is saved is sent to the renderer.
+  // Null means the vault is locked, so the state is not known.
+  ipcMain.handle("steamKey:status", async () => {
+    if (!tokenVault().isUnlocked()) return null;
+    return { saved: tokenVault().getSteamApiKey() !== null };
+  });
+
+  ipcMain.handle("steamKey:save", async (_event, input) => {
+    if (!tokenVault().isUnlocked()) throw new Error("Unlock the vault before saving the Steam Web API key.");
+    const key = String(input ?? "").trim();
+    if (!/^[0-9a-fA-F]{32}$/.test(key)) {
+      throw new Error("A Steam Web API key is 32 letters and digits. Get one at steamcommunity.com/dev/apikey.");
+    }
+    tokenVault().saveSteamApiKey(key.toUpperCase());
+    return { saved: true };
+  });
+
+  ipcMain.handle("steamKey:clear", async () => {
+    if (tokenVault().isUnlocked()) tokenVault().removeSteamApiKey();
+    return { saved: false };
   });
 
   // Newest Steam Guard code in the saved mailbox, from the last 15 minutes. Read on demand only.
@@ -1157,6 +1462,11 @@ function registerIpc() {
     }
     const saved = settingsStore.saveSettings(settingsPath(), safe);
     if (saved.uiScale !== before.uiScale) applyUiScale(saved.uiScale);
+    if (saved.streamproof !== before.streamproof) {
+      streamproof = saved.streamproof;
+      applyStreamproof(mainWindow);
+      applyStreamproof(cs2Window);
+    }
     // Confirms when a notification type is switched on, so the user can see it works.
     const notifyKeys = Object.keys(settingsStore.DEFAULTS).filter((key) => key.startsWith("notify"));
     if (notifyKeys.some((key) => safe[key] === true && !before[key])) {
@@ -1422,6 +1732,13 @@ function applyZoom(win) {
   win.webContents.setZoomFactor(uiScale);
 }
 
+// Streamproof (settings.streamproof): excludes Nyx windows from screen capture and sharing.
+let streamproof = false;
+function applyStreamproof(win) {
+  if (!win || win.isDestroyed()) return;
+  win.setContentProtection(streamproof);
+}
+
 // Fits a rectangle inside a display's work area: shrinks it when it is larger, then moves it in.
 function fitToArea(rect, area) {
   const width = Math.min(rect.width, area.width);
@@ -1473,6 +1790,9 @@ function setMainBoxed(boxed) {
   // Remember the dashboard placement before the box takes over.
   if (boxed && !mainBoxed) dashBounds = current;
   mainBoxed = boxed;
+  // The box is a fixed size, and Windows ignores setBounds while fullscreen, so leave fullscreen first.
+  if (boxed && mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+  if (boxed && mainWindow.isMaximized()) mainWindow.unmaximize();
   const dash = dashBounds ?? defaultDashBounds();
   mainWindow.setMinimumSize(
     boxed ? scaled(BOX_WIDTH) : Math.min(scaled(DASH_MIN_WIDTH), screen.getPrimaryDisplay().workArea.width),
@@ -1505,11 +1825,15 @@ function restoredDashBounds(saved) {
 function createWindow() {
   const settings = settingsStore.loadSettings(settingsPath());
   uiScale = settings.uiScale;
+  streamproof = settings.streamproof;
   dashBounds = restoredDashBounds(settings.windowBounds);
   mainWindow = new BrowserWindow({
     ...LOCKED_WINDOW,
     // The dashboard is resizable; setMainBoxed turns this off for the vault box.
     resizable: true,
+    // Maximize (title bar button and double-click) and fullscreen (F11). Off for the vault box.
+    maximizable: true,
+    fullscreenable: true,
     minWidth: Math.min(scaled(DASH_MIN_WIDTH), screen.getPrimaryDisplay().workArea.width),
     minHeight: Math.min(scaled(DASH_MIN_HEIGHT), screen.getPrimaryDisplay().workArea.height),
     x: dashBounds.x,
@@ -1520,10 +1844,19 @@ function createWindow() {
   });
   applyWindowIcon(mainWindow);
   applyZoom(mainWindow);
+  applyStreamproof(mainWindow);
+  // Keeps the renderer's maximize button in step with the window itself (title bar, Win+Up, or the OS).
+  const notify = (channel, value) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value);
+  };
+  mainWindow.on("maximize", () => notify("window:maximized", true));
+  mainWindow.on("unmaximize", () => notify("window:maximized", false));
   mainWindow.webContents.once("did-finish-load", () => applyZoom(mainWindow));
   // Remember the placement when it is the dashboard (not the vault box), so it is restored after a lock and a restart.
   const trackDashboard = () => {
+    // A maximized or fullscreen size is not the dashboard's own size, so it is not saved.
     if (mainBoxed || !mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMaximized() || mainWindow.isFullScreen()) return;
     dashBounds = { ...mainWindow.getBounds() };
     scheduleBoundsSave();
   };
@@ -1610,6 +1943,7 @@ function openCs2(accountId, tab = "video") {
   cs2Window = win;
   applyWindowIcon(win);
   applyZoom(win);
+  applyStreamproof(win);
   win.webContents.once("did-finish-load", () => applyZoom(win));
   win.on("closed", () => {
     cs2Window = null;
@@ -1683,14 +2017,28 @@ function registerWindowControls() {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win && !win.isDestroyed()) win.minimize();
   });
+  // Toggles maximize on the dashboard only. Resolves to the requested state.
+  ipcMain.handle("window:toggleMaximize", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed() || win !== mainWindow || mainBoxed || win.isFullScreen()) return false;
+    const next = !win.isMaximized();
+    if (next) win.maximize();
+    else win.unmaximize();
+    return next;
+  });
+  // Toggles fullscreen on the dashboard only. Resolves to the requested state.
+  ipcMain.handle("window:toggleFullscreen", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed() || win !== mainWindow || mainBoxed || !win.isFullScreenable()) return false;
+    const next = !win.isFullScreen();
+    win.setFullScreen(next);
+    return next;
+  });
   // Opens the CS2 window across the top for one account, or retargets it when already open.
   // tab is one of CS2_TABS; anything else opens the video tab.
   ipcMain.handle("cs2:open", (_event, id, tab) => {
     const account = requireAccount(loadAccounts(), requireString(id, "Account"));
     openCs2(account.id, CS2_TABS.includes(tab) ? tab : "video");
-  });
-  ipcMain.handle("cs2:close", () => {
-    closeCs2();
   });
   ipcMain.handle("window:close", (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -1722,6 +2070,44 @@ function registerNotificationIdentity() {
   }
 }
 registerNotificationIdentity();
+
+// Dev runs (`npm start`) run the stock electron.exe, so the taskbar shows Electron's logo.
+// Windows takes the taskbar icon from a Start menu shortcut whose AUMID matches the app.
+// This writes "Nyx (dev).lnk" with that AUMID and the Nyx icon, and removes the stray
+// "Electron.lnk" only when it points at this project's dev electron.exe. The installed app's
+// "Nyx.lnk" is never touched.
+function ensureDevStartShortcuts() {
+  if (process.platform !== "win32" || app.isPackaged || !process.env.APPDATA) return;
+  const programs = path.join(process.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs");
+  if (!fs.existsSync(programs)) return;
+  const devExe = path.resolve(process.execPath);
+  const strayShortcut = path.join(programs, "Electron.lnk");
+  const devShortcut = path.join(programs, "Nyx (dev).lnk");
+  try {
+    if (fs.existsSync(strayShortcut)) {
+      const target = shell.readShortcutLink(strayShortcut).target;
+      if (target && path.resolve(target).toLowerCase() === devExe.toLowerCase()) {
+        fs.rmSync(strayShortcut, { force: true });
+      }
+    }
+  } catch (error) {
+    console.warn(`[shortcut] could not remove stray Electron.lnk: ${error.message}`);
+  }
+  try {
+    shell.writeShortcutLink(devShortcut, fs.existsSync(devShortcut) ? "replace" : "create", {
+      target: devExe,
+      args: `"${app.getAppPath()}"`,
+      cwd: app.getAppPath(),
+      description: "Nyx (development run)",
+      icon: path.resolve(windowIconPath),
+      iconIndex: 0,
+      appUserModelId: APP_USER_MODEL_ID,
+    });
+  } catch (error) {
+    console.warn(`[shortcut] could not write Nyx (dev).lnk: ${error.message}`);
+  }
+}
+ensureDevStartShortcuts();
 
 app.whenReady().then(() => {
   // Removes the File / Edit / View / Window menu bar.

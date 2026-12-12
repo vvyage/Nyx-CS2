@@ -37,9 +37,3 @@ export function formatDuration(ms: number): string {
 function pad(value: number): string {
   return value.toString().padStart(2, "0");
 }
-
-// Converts a value from <input type="datetime-local"> (local time) to a UTC ISO string.
-export function localInputToIso(value: string): string | null {
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
-}

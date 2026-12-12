@@ -36,6 +36,39 @@ test("setup unlocks and tokens round-trip across lock and unlock", async () => {
   }
 });
 
+test("recovery unlock requires a reset, which issues a new recovery code and keeps the tokens", async () => {
+  const { dir, file } = tempFile();
+  try {
+    const store = createTokenVault(file);
+    const { recoveryCode: oldCode } = await store.setup(PASSWORD);
+    store.saveToken("76561198000000001", "token-a");
+    store.lock();
+
+    const recovered = createTokenVault(file);
+    await recovered.unlockWithRecovery(oldCode);
+    assert.equal(recovered.status().resetRequired, true);
+    assert.equal(recovered.getToken("76561198000000001"), "token-a");
+
+    const { recoveryCode: newCode } = await recovered.resetMasterPassword("a brand new password");
+    assert.notEqual(newCode, oldCode);
+    assert.equal(recovered.status().resetRequired, undefined);
+
+    recovered.lock();
+    const oldFails = createTokenVault(file);
+    await assert.rejects(oldFails.unlockWithRecovery(oldCode), /Wrong master password/);
+    await assert.rejects(oldFails.unlock(PASSWORD), /Wrong master password/);
+
+    const again = createTokenVault(file);
+    await again.unlock("a brand new password");
+    assert.equal(again.getToken("76561198000000001"), "token-a");
+    const viaNew = createTokenVault(file);
+    await viaNew.unlockWithRecovery(newCode);
+    assert.equal(viaNew.getToken("76561198000000001"), "token-a");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("passwords are stored with the token, kept on token update, and removed with it", async () => {
   const { dir, file } = tempFile();
   try {

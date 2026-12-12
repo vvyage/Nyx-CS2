@@ -53,10 +53,20 @@ test("writeRecords persists new records readable after reopen", async () => {
 test("changing the master password invalidates the old one", async () => {
   const { file } = await vault.createVault(PASSWORD, RECORDS);
   const session = await vault.unlockWithPassword(file, PASSWORD);
-  const changed = await session.changeMasterPassword("a new master password");
+  const { file: changed } = await session.changeMasterPassword("a new master password");
   await assert.rejects(vault.unlockWithPassword(changed, PASSWORD), /Wrong master password/);
   const reopened = await vault.unlockWithPassword(changed, "a new master password");
   assert.deepEqual(reopened.readRecords(), JSON.parse(RECORDS));
+});
+
+test("changing the master password issues a new recovery code and retires the old one", async () => {
+  const { file, recoveryCode: oldCode } = await vault.createVault(PASSWORD, RECORDS);
+  const session = await vault.unlockWithPassword(file, PASSWORD);
+  const { file: changed, recoveryCode: newCode } = await session.changeMasterPassword("a new master password");
+  assert.notEqual(newCode, oldCode);
+  await assert.rejects(vault.unlockWithRecoveryCode(changed, oldCode), /Wrong master password/);
+  const viaNew = await vault.unlockWithRecoveryCode(changed, newCode);
+  assert.deepEqual(viaNew.readRecords(), JSON.parse(RECORDS));
 });
 
 test("locked session refuses to read", async () => {

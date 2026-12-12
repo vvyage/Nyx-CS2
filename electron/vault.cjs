@@ -8,6 +8,7 @@
 // - A random 32-byte data key (DEK) encrypts the records.
 // - The DEK is wrapped under a key from the master password (scrypt) and under a key from
 //   a one-time recovery code (scrypt). Either one unlocks the vault.
+// - Optional third wrap, wrapped.hello: a key derived from a Windows Hello signature (see deriveHelloKek).
 // - Nothing here logs or returns plaintext secrets except by explicit call.
 
 const crypto = require("node:crypto");
@@ -97,16 +98,29 @@ async function unlockWithRecoveryCode(file, recoveryCode) {
   return openSession(file, file.wrapped.recovery, kek);
 }
 
-function openSession(file, wrappedBox, kek) {
+// kek comes from deriveHelloKek. Throws when the Hello key does not match this vault.
+function unlockWithHello(file, kek) {
+  checkFile(file);
+  if (!file.wrapped.hello) throw new Error("Windows Hello is not set up for this vault.");
+  return openSession(file, file.wrapped.hello, kek, "Windows Hello did not unlock the vault.");
+}
+
+function openSession(file, wrappedBox, kek, message = "Wrong master password or recovery code.") {
   let dek;
   try {
     dek = aesDecrypt(kek, wrappedBox);
   } catch {
-    throw new Error("Wrong master password or recovery code.");
+    throw new Error(message);
   } finally {
     kek.fill(0);
   }
   return new Session(file, dek);
+}
+
+// Derives the 32-byte key that wraps the data key from a Windows Hello signature. The signature
+// is deterministic (RSA PKCS#1 v1.5 over a fixed challenge), so the same key comes back on each unlock.
+function deriveHelloKek(signature, salt) {
+  return Buffer.from(crypto.hkdfSync("sha256", signature, salt, Buffer.from("nyx-vault hello kek v1"), KEY_LEN));
 }
 
 // Holds the data key in memory. Call lock() to wipe it.
@@ -129,18 +143,51 @@ class Session {
     return this.file;
   }
 
-  // Replaces the master password. The recovery wrap and the data key are unchanged.
+  // Replaces the master password and issues a new recovery code. The old recovery code stops
+  // working. The data key is unchanged. Returns the new file and the recovery code, which the
+  // caller must show once.
   async changeMasterPassword(newPassword) {
     this.assertOpen();
     requirePassword(newPassword);
-    const salt = crypto.randomBytes(16);
-    const kek = await scryptKey(newPassword, salt);
+    const recoveryCode = generateRecoveryCode();
+    const salts = { salt_master: crypto.randomBytes(16), salt_recovery: crypto.randomBytes(16) };
+    const masterKek = await scryptKey(newPassword, salts.salt_master);
+    const recoveryKek = await scryptKey(normalizeRecoveryCode(recoveryCode), salts.salt_recovery);
     this.file = {
       ...this.file,
-      kdf: { ...this.file.kdf, salt_master: salt.toString("base64") },
-      wrapped: { ...this.file.wrapped, master: aesEncrypt(kek, this.dek) },
+      kdf: {
+        ...this.file.kdf,
+        salt_master: salts.salt_master.toString("base64"),
+        salt_recovery: salts.salt_recovery.toString("base64"),
+      },
+      wrapped: {
+        ...this.file.wrapped,
+        master: aesEncrypt(masterKek, this.dek),
+        recovery: aesEncrypt(recoveryKek, this.dek),
+      },
+    };
+    masterKek.fill(0);
+    recoveryKek.fill(0);
+    return { file: this.file, recoveryCode };
+  }
+
+  // Adds or replaces the Windows Hello wrap. kek is consumed. The data key is unchanged.
+  addHelloWrap(kek, salt) {
+    this.assertOpen();
+    this.file = {
+      ...this.file,
+      kdf: { ...this.file.kdf, salt_hello: salt.toString("base64") },
+      wrapped: { ...this.file.wrapped, hello: aesEncrypt(kek, this.dek) },
     };
     kek.fill(0);
+    return this.file;
+  }
+
+  removeHelloWrap() {
+    this.assertOpen();
+    const { hello: _removed, ...wrapped } = this.file.wrapped;
+    const { salt_hello: _salt, ...kdf } = this.file.kdf;
+    this.file = { ...this.file, kdf, wrapped };
     return this.file;
   }
 
@@ -170,6 +217,8 @@ module.exports = {
   createVault,
   unlockWithPassword,
   unlockWithRecoveryCode,
+  unlockWithHello,
+  deriveHelloKek,
   generateRecoveryCode,
   normalizeRecoveryCode,
   Session,

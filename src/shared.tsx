@@ -1,10 +1,97 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { Account, DisplayStatus, LoginStart, UpdateStatus } from "./types";
 import { formatDuration } from "./status";
 import logo from "./assets/logo.png";
 import { Starfield } from "./Starfield";
-import { Icon, type IconName } from "./Icon";
+import { Icon, RestrictedIcon, type IconName } from "./Icon";
+
+// A titled group of related controls in the account panel.
+export function Section({ icon, title, children }: { icon: IconName; title: string; children: ReactNode }) {
+  return (
+    <section className="sec">
+      <div className="sec-head">
+        <Icon name={icon} size={14} />
+        <span>{title}</span>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+// Settings: title and one-line description at the top of the selected section.
+export function SettingsPaneHead({ icon, title, text }: { icon: IconName; title: string; text: string }) {
+  return (
+    <div className="pane-head">
+      <div className="pane-title">
+        <Icon name={icon} size={15} />
+        <h3>{title}</h3>
+      </div>
+      <p>{text}</p>
+    </div>
+  );
+}
+
+// Rounded card that groups related settings; each SettingItem is one row.
+export function SettingCard({ children }: { children: ReactNode }) {
+  return <div className="set-card">{children}</div>;
+}
+
+// One setting: icon, title and hint on the left, the control on the right.
+// wide puts the control on its own line under the text, for sliders and key fields.
+export function SettingItem({
+  icon,
+  title,
+  hint,
+  wide,
+  children,
+}: {
+  icon: IconName;
+  title: ReactNode;
+  hint?: ReactNode;
+  wide?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`set-item${wide ? " wide" : ""}`}>
+      <span className="set-icon">
+        <Icon name={icon} size={15} />
+      </span>
+      <div className="set-text">
+        <span className="set-title">{title}</span>
+        {hint && <span className="set-hint">{hint}</span>}
+      </div>
+      <div className="set-control">{children}</div>
+    </div>
+  );
+}
+
+// On/off switch. The label is the accessible name, since the row title is not inside the button.
+export function Switch({
+  checked,
+  disabled,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      className={`switch${checked ? " on" : ""}`}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="switch-knob" />
+    </button>
+  );
+}
 
 // Duration of the left-to-right wipe when a window opens.
 const WIPE_MS = 320;
@@ -40,6 +127,7 @@ export function Frame({
   showVersion = false,
   groupDrag = false,
   boxed = false,
+  maximizable = false,
   onLock,
 }: {
   children: ReactNode;
@@ -52,12 +140,37 @@ export function Frame({
   groupDrag?: boolean;
   // Shows the frame as a centred box inside the full-size window (the vault screens).
   boxed?: boolean;
+  // Adds a maximize button, double-click on the title bar to maximize, and F11 for fullscreen.
+  // Only the dashboard passes it.
+  maximizable?: boolean;
   // Adds a lock button to the title bar. Only the dashboard passes it.
   onLock?: () => void;
 }) {
   const windowRef = useRef<HTMLDivElement>(null);
   const [version, setVersion] = useState<string | null>(null);
+  const [maximized, setMaximized] = useState(false);
   const dragPoint = useRef<{ x: number; y: number } | null>(null);
+  // Maximize is off in the vault box, which is a fixed size.
+  const canMaximize = maximizable && !boxed;
+  // The dashboard title bar drags through the pointer path too: Electron's native drag region
+  // never sends double-clicks to the page, so the double-click needs the pointer path.
+  const pointerDrag = groupDrag || canMaximize;
+
+  function toggleMaximize() {
+    window.sah
+      .toggleMaximize()
+      .then(setMaximized)
+      .catch(() => undefined);
+  }
+
+  function toggleFullscreen() {
+    window.sah.toggleFullscreen().catch(() => undefined);
+  }
+
+  function onTitleDoubleClick(event: ReactMouseEvent<HTMLElement>) {
+    if ((event.target as HTMLElement).closest(".window-controls")) return;
+    toggleMaximize();
+  }
 
   // Group drag: sends the pointer movement to the main process, which moves the main window.
   // The attached windows follow through its move event.
@@ -93,6 +206,22 @@ export function Frame({
       .catch(() => undefined);
   }, [showVersion]);
 
+  // Keeps the maximize button in step with the window, and maps F11 to fullscreen.
+  useEffect(() => {
+    if (!canMaximize) return;
+    const offMaximize = window.sah.onMaximizeChange(setMaximized);
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "F11" || event.ctrlKey || event.altKey || event.metaKey) return;
+      event.preventDefault();
+      toggleFullscreen();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => {
+      offMaximize();
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [canMaximize]);
+
   useEffect(() => {
     const el = windowRef.current;
     if (!el) return;
@@ -114,11 +243,12 @@ export function Frame({
   return (
     <div className={boxed ? "window boxed" : "window"} ref={windowRef}>
       <header
-        className={groupDrag ? "titlebar group-drag" : draggable ? "titlebar" : "titlebar locked"}
-        onPointerDown={groupDrag ? onGroupPointerDown : undefined}
-        onPointerMove={groupDrag ? onGroupPointerMove : undefined}
-        onPointerUp={groupDrag ? onGroupPointerUp : undefined}
-        onPointerCancel={groupDrag ? onGroupPointerUp : undefined}
+        className={pointerDrag ? "titlebar group-drag" : draggable ? "titlebar" : "titlebar locked"}
+        onPointerDown={pointerDrag ? onGroupPointerDown : undefined}
+        onPointerMove={pointerDrag ? onGroupPointerMove : undefined}
+        onPointerUp={pointerDrag ? onGroupPointerUp : undefined}
+        onPointerCancel={pointerDrag ? onGroupPointerUp : undefined}
+        onDoubleClick={canMaximize ? onTitleDoubleClick : undefined}
       >
         <div className="titlebar-brand">
           <img className="titlebar-logo" src={logo} alt="" />
@@ -139,6 +269,16 @@ export function Frame({
               onClick={() => window.sah.minimizeWindow()}
             >
               <Icon name="minus" size={12} />
+            </button>
+          )}
+          {canMaximize && (
+            <button
+              className="window-btn"
+              title={maximized ? "Restore (double-click title bar)" : "Maximize (double-click title bar)"}
+              aria-label={maximized ? "Restore" : "Maximize"}
+              onClick={toggleMaximize}
+            >
+              <Icon name="maximize" size={12} />
             </button>
           )}
           {closable && (
@@ -186,6 +326,7 @@ export function UpdateButton({ onError }: { onError?: (message: string) => void 
   if (update.state === "available") {
     return (
       <button className="update-btn" onClick={clicked} title={`Download Nyx ${update.version}`}>
+        <Icon name="download" size={14} />
         Update to {update.version}
       </button>
     );
@@ -193,6 +334,7 @@ export function UpdateButton({ onError }: { onError?: (message: string) => void 
   if (update.state === "downloading") {
     return (
       <button className="update-btn" disabled title="Downloading the update">
+        <Icon name="download" size={14} />
         Downloading {update.percent}%
       </button>
     );
@@ -200,6 +342,7 @@ export function UpdateButton({ onError }: { onError?: (message: string) => void 
   if (update.state === "downloaded") {
     return (
       <button className="update-btn" onClick={clicked} title="Close Nyx and install the update">
+        <Icon name="rotateCcw" size={14} />
         Restart to update
       </button>
     );
@@ -249,14 +392,14 @@ export function Count({
   label,
   tone,
 }: {
-  icon: IconName;
+  icon: IconName | "cooldown";
   value: number;
   label: string;
   tone: "warn" | "ok" | "muted";
 }) {
   return (
     <div className={`count ${tone}`}>
-      <Icon name={icon} size={14} />
+      {icon === "cooldown" ? <RestrictedIcon size={14} /> : <Icon name={icon} size={14} />}
       <b>{value}</b>
       <span>{label}</span>
     </div>
@@ -327,7 +470,7 @@ export function Pill({ status }: { status: DisplayStatus }) {
   if (status.kind === "blocked") {
     return (
       <span className="pill warn">
-        <Icon name="clock" size={12} />
+        <RestrictedIcon size={14} />
         <Countdown until={status.until} />
       </span>
     );
@@ -336,7 +479,7 @@ export function Pill({ status }: { status: DisplayStatus }) {
     return (
       <span className="pill ok">
         <Icon name="check" size={12} />
-        Clear
+        None
       </span>
     );
   }
@@ -362,7 +505,7 @@ export function DetailStatus({ status }: { status: DisplayStatus }) {
   if (status.kind === "expired") {
     return (
       <>
-        <span className="detail-main ok-text">Clear</span>
+        <span className="detail-main ok-text">None</span>
         <span className="detail-sub">Expired {status.until.toLocaleString()}</span>
       </>
     );
@@ -370,7 +513,7 @@ export function DetailStatus({ status }: { status: DisplayStatus }) {
   if (status.kind === "clear") {
     return (
       <>
-        <span className="detail-main ok-text">Clear</span>
+        <span className="detail-main ok-text">None</span>
         <span className="detail-sub">No matchmaking data on this account</span>
       </>
     );

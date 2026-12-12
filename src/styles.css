@@ -483,6 +483,15 @@ code {
   border-color: rgba(96, 165, 250, 0.35);
   color: #bfdbfe;
 }
+/* Cooldown checks (idle and refresh): orange instead of the default purple. */
+.banner.progress:not(.sync) {
+  background: rgba(67, 37, 14, 0.85);
+  border-color: rgba(251, 146, 60, 0.35);
+  color: #fed7aa;
+}
+.banner.progress:not(.sync) .progress-fill {
+  background: #fb923c;
+}
 .progress-head {
   display: flex;
   justify-content: space-between;
@@ -504,20 +513,78 @@ code {
 .progress-log {
   margin: 2px 0 0;
   padding: 6px 8px;
+  /* Fits the entries up to 104px, so a short log has no empty space above it. Dragging the grip sets an explicit height. */
+  height: auto;
   max-height: 104px;
-  overflow: hidden;
+  min-height: 0;
+  overflow-y: auto;
   list-style: none;
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.22);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+/* Grip under the log: a wide strip with a visible bar. Drag it to make the log taller or shorter. */
+.progress-grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 10px;
+  margin-top: 2px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  border-radius: 0 0 6px 6px;
+}
+.progress-grip::after {
+  content: "";
+  width: 36px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.3);
+  transition: background 0.15s;
+}
+.progress-grip:hover::after {
+  background: rgba(255, 255, 255, 0.6);
+}
+body.log-resizing,
+body.log-resizing * {
+  cursor: ns-resize !important;
+  user-select: none;
+}
+/* One grid for all rows, with no gaps between them, so the time column's divider is a single unbroken line. */
+.progress-log {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  /* Rows keep their text height. Auto rows shrink when the cells use overflow: hidden, which made entries overlap. */
+  grid-auto-rows: max-content;
+  /* Newest rows sit at the bottom. "safe" keeps overflowing older rows scrollable instead of cut off. */
+  align-content: safe end;
+  align-items: stretch;
+  row-gap: 0;
+}
 .progress-log li {
-  padding: 1px 0;
+  display: contents;
+}
+.progress-log .log-time,
+.progress-log .log-text {
+  padding-top: 1px;
+  padding-bottom: 1px;
   opacity: 0.75;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  overflow: hidden;
+}
+.progress-log .log-time {
+  padding-right: 8px;
+  border-right: 1px solid rgba(255, 255, 255, 0.22);
+}
+.progress-log .log-text {
+  padding-left: 8px;
+  text-overflow: ellipsis;
+}
+.progress-log li:last-child .log-time,
+.progress-log li:last-child .log-text {
+  opacity: 1;
 }
 .progress-log li:last-child {
   opacity: 1;
@@ -660,10 +727,19 @@ code {
   justify-content: space-between;
   gap: 10px;
 }
-/* Settings page: replaces the account list and drawer below the header while open.
-   Groups of label/control rows; the label column is fixed so controls line up. */
+/* Settings page: replaces the account list while open. A section rail on the left,
+   one pane of cards on the right. Cards hold rows: icon, title and hint, then the control. */
 .settings-page {
-  gap: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+.settings-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent);
 }
 .settings-page-title {
   margin: 0;
@@ -671,54 +747,242 @@ code {
   font-weight: 600;
   color: var(--text);
 }
-.settings-group {
+.settings-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+}
+.settings-nav {
+  position: sticky;
+  top: 0;
   display: flex;
   flex-direction: column;
-  max-width: 760px;
+  gap: 2px;
+  width: 172px;
+  flex: none;
 }
-.settings-group-title {
-  padding-bottom: 6px;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+.settings-nav-item {
+  justify-content: flex-start;
+  width: 100%;
+  padding: 8px 10px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 500;
+}
+.settings-nav-item:hover:not(:disabled) {
+  background: var(--raised);
+  color: var(--text);
+  filter: none;
+}
+.settings-nav-item.on {
+  background: rgb(var(--accent-rgb) / 0.14);
+  color: var(--text);
+}
+.settings-nav-item.on .icon {
   color: var(--accent);
 }
-.settings-row {
-  display: grid;
-  grid-template-columns: minmax(150px, 200px) minmax(0, 1fr);
+.settings-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pane-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 2px 2px;
+}
+.pane-title {
+  display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 10px 0;
+  gap: 8px;
+  color: var(--accent);
+}
+.pane-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.pane-head p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.set-card {
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.set-item {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 12px 16px;
+}
+.set-item + .set-item {
   border-top: 1px solid var(--line);
 }
-.settings-label {
+.set-item > .set-icon {
+  grid-row: 1 / span 2;
+}
+.set-item.wide {
+  grid-template-columns: 32px minmax(0, 1fr);
+}
+.set-item.wide > .set-control {
+  grid-column: 2;
+  grid-row: 2;
+  align-items: flex-start;
+}
+.set-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  flex: none;
+  background: rgb(var(--accent-rgb) / 0.12);
+  color: var(--accent);
+}
+.set-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.set-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 13px;
   color: var(--text);
 }
-.settings-control {
+.set-hint {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.set-hint .data-path {
+  display: block;
+  max-width: 100%;
+}
+.set-control {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: flex-end;
   gap: 8px;
   min-width: 0;
 }
-.settings-control .check {
-  font-size: 13px;
-}
-.settings-control > .data-path {
+.set-control input[type="password"] {
+  width: 240px;
   max-width: 100%;
 }
-.settings-control > .scale-row {
+.set-control > .scale-row {
   width: 100%;
-  max-width: 420px;
+  max-width: 460px;
 }
-.settings-actions {
-  display: flex;
-  gap: 6px;
+.set-note {
+  font-size: 11.5px;
+  color: var(--accent);
 }
-.settings-hint {
+/* Status tag next to a setting title, e.g. On / Off */
+.set-status {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--raised);
   color: var(--muted);
   font-size: 11px;
+  font-weight: 500;
+}
+.set-status.ok {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.12);
+  color: var(--ok);
+}
+/* On/off switch: track with a sliding knob */
+.switch {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.12);
+}
+.switch:hover:not(:disabled) {
+  filter: none;
+  border-color: var(--line-strong);
+  background: rgba(255, 255, 255, 0.18);
+}
+.switch.on,
+.switch.on:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.switch-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 160ms ease, background-color 160ms ease;
+}
+.switch.on .switch-knob {
+  transform: translateX(16px);
+  background: var(--accent-ink);
+}
+/* Hidden accounts and other list rows inside a card */
+.hidden-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  color: var(--muted);
+}
+.hidden-row + .hidden-row {
+  border-top: 1px solid var(--line);
+}
+.hidden-row > .set-text {
+  flex: 1;
+}
+.hidden-name {
+  font-size: 13px;
+  color: var(--text);
+}
+.set-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+@media (max-width: 820px) {
+  .settings-body {
+    flex-direction: column;
+    gap: 12px;
+  }
+  .settings-nav {
+    flex-direction: row;
+    width: 100%;
+    overflow-x: auto;
+    position: static;
+  }
+  .settings-nav-item {
+    width: auto;
+    white-space: nowrap;
+  }
 }
 /* Interface size: slider, live percentage, and reset */
 .scale-row {
@@ -864,34 +1128,6 @@ button.icon-only {
   padding: 6px 8px;
 }
 
-/* Assisted signup: generated credentials, shown once while the signup window is open. */
-.signup-creds {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.cred {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.cred-label {
-  width: 72px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.cred code {
-  flex: 1;
-  min-width: 0;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--raised);
-  user-select: text;
-  overflow-wrap: anywhere;
-}
 .stack {
   display: flex;
   flex-direction: column;
@@ -1208,6 +1444,23 @@ button.icon-only {
 .pill.warn {
   background: rgba(245, 165, 36, 0.14);
   color: var(--warn);
+}
+.pill .restricted-icon {
+  animation: restricted-flash 4s ease-in-out infinite;
+}
+@keyframes restricted-flash {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pill .restricted-icon {
+    animation: none;
+  }
 }
 .pill.ok {
   background: rgba(52, 211, 153, 0.14);
@@ -1668,7 +1921,97 @@ p {
   padding: 12px;
   text-align: center;
   word-break: break-all;
-  user-select: all;
+  width: 100%;
+  display: block;
+  font-family: inherit;
+  color: inherit;
+  line-height: 1.4;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.15s ease;
+}
+/* The code is a button: no text selection on click, hover lifts it, a click pulses it green. */
+.recovery-copy:hover {
+  transform: translateY(-1px);
+  border-color: var(--ok);
+}
+.recovery-copy:active {
+  transform: scale(0.98);
+}
+.recovery-copy.copied {
+  color: var(--ok);
+  border-style: solid;
+  border-color: var(--ok);
+  background: rgba(74, 222, 128, 0.12);
+  animation: copy-pulse 0.45s ease-out;
+}
+/* Copy button under the recovery code. Hover lifts it, a click pulses it, and the icon swaps with a
+   short spin-in. On success the border and text turn green until the label goes back to "Copy code". */
+.copy-btn {
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.15s ease;
+}
+.copy-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--accent);
+}
+.copy-btn .copy-icon {
+  display: inline-flex;
+  animation: copy-icon-in 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.3);
+}
+.copy-btn.copied {
+  color: var(--ok);
+  border-color: var(--ok);
+  background: rgba(74, 222, 128, 0.12);
+  animation: copy-pulse 0.45s ease-out;
+}
+.copy-btn.copied .copy-icon {
+  animation: copy-icon-spin 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.3);
+}
+@keyframes copy-icon-in {
+  from {
+    opacity: 0;
+    transform: scale(0.4) rotate(-30deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0);
+  }
+}
+@keyframes copy-icon-spin {
+  from {
+    opacity: 0;
+    transform: scale(0.2) rotate(-180deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0);
+  }
+}
+@keyframes copy-pulse {
+  0% {
+    transform: scale(0.94);
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.45);
+  }
+  60% {
+    transform: scale(1.03);
+    box-shadow: 0 0 0 8px rgba(74, 222, 128, 0);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .recovery-copy,
+  .recovery-copy.copied,
+  .copy-btn,
+  .copy-btn .copy-icon,
+  .copy-btn.copied,
+  .copy-btn.copied .copy-icon {
+    animation: none;
+    transition: none;
+  }
 }
 .error-text {
   color: var(--bad);
@@ -1777,6 +2120,84 @@ p {
   gap: 10px;
   line-height: 1.4;
 }
+/* Personalize: closed state (intro text and Edit profile button), picture previews at Steam's sizes, and the clear-history confirm. */
+.personalize-closed {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 2px;
+}
+.personalize-closed p {
+  line-height: 1.5;
+}
+/* Personalize: stacked fields, a labelled picture row, the save button, and secondary actions. */
+.pz {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.pz-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pz-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.pz-field input,
+.pz-field textarea {
+  width: 100%;
+  min-width: 0;
+}
+.pz-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+.pz-count {
+  font-variant-numeric: tabular-nums;
+}
+/* Wraps onto a second row when the pane is narrow, so labels never spill out of their buttons. */
+.pz-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pz-secondary > button {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+.pz-previews {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+.pz-previews figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.pz-previews img {
+  display: block;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.profile-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+}
 .cs2-bar {
   display: flex;
   align-items: center;
@@ -1851,42 +2272,10 @@ p {
 }
 
 /* CS2 shared styles: confirmations and the keybind list */
-.cs2-confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(245, 165, 36, 0.4);
-  background: rgba(245, 165, 36, 0.08);
-  font-size: 12px;
-}
-.cs2-error {
-  margin: 0;
-  color: #f87171;
-}
-.cs2-backups,
 .cs2-binds {
   list-style: none;
   margin: 0;
   padding: 0;
-}
-.cs2-backups li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 0;
-  border-bottom: 1px solid var(--line);
-}
-.small-btn {
-  padding: 4px 10px;
-  font-size: 12px;
-}
-.cs2-view {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 .cs2-binds {
   max-height: 220px;
@@ -1924,3 +2313,335 @@ p {
   gap: 8px;
   margin-top: 10px;
 }
+
+/* Profile card (toolbar Profile): nickname and picture for several accounts at once. */
+.profile-card {
+  gap: 14px;
+}
+.profile-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.profile-card-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.profile-card-title {
+  font-family: Quantico, sans-serif;
+  font-size: 14px;
+}
+/* Fixed height, sized to the crop view, so the dialog does not grow or shrink when a picture is
+   chosen or cropped. The account list fills the rest and scrolls. */
+.profile-card-body {
+  display: grid;
+  grid-template-columns: minmax(0, 260px) minmax(0, 1fr);
+  gap: 12px;
+  height: 500px;
+}
+.profile-card-body > .profile-panel {
+  min-height: 0;
+}
+/* Identity panel: scrolls rather than letting the summary spill past the panel edge. */
+.profile-card-body > .profile-panel:first-child {
+  overflow-y: auto;
+}
+.profile-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+}
+.profile-panel-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.profile-panel-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.profile-panel-row > .muted {
+  margin-right: auto;
+}
+.profile-field-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Summary: field header with the on/off switch, then a textarea that is greyed out while off. */
+.profile-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.profile-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.profile-summary-text {
+  width: 100%;
+  box-sizing: border-box;
+  height: 76px;
+  resize: none;
+  margin: 0;
+  font-size: 13px;
+}
+.profile-clear {
+  width: 100%;
+  justify-content: center;
+  margin-top: auto;
+}
+.profile-summary-text:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.profile-accounts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.profile-account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  cursor: pointer;
+}
+.profile-account:hover {
+  background: var(--raised-hover);
+}
+.profile-account.on {
+  border-color: var(--accent);
+}
+.profile-account.off {
+  cursor: default;
+  color: var(--muted);
+}
+.profile-account.off:hover {
+  background: transparent;
+}
+.profile-account input {
+  margin: 0;
+}
+.profile-account-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Footer: status text on the left, buttons grouped on the right, set off by a divider. */
+.profile-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.profile-status {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-card-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Picture: chosen square, its buttons, and the crop window. */
+.pic-editor {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.pic-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px dashed var(--line-strong);
+  background: var(--surface);
+}
+.pic-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* Stack layout (profile card): equal-width buttons under the picture. */
+.pic-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.pic-editor > .pic-choose {
+  width: 100%;
+  justify-content: center;
+}
+.pic-actions > button {
+  width: 100%;
+  justify-content: center;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+/* Row layout (Personalize): a fixed square tile with the buttons and previews beside it. */
+.pic-editor.row-layout {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 12px;
+}
+.pic-frame.square {
+  width: auto;
+  flex: 0 0 auto;
+}
+.pic-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.pic-actions.column {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pic-side > .pic-choose {
+  width: 100%;
+  justify-content: center;
+}
+.pic-crop {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+.crop-view {
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: #000;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.crop-view:active {
+  cursor: grabbing;
+}
+.crop-view::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+}
+.crop-view img {
+  position: absolute;
+  max-width: none;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+.crop-zoom {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  font-size: 12px;
+  color: var(--muted);
+}
+.crop-zoom input {
+  flex: 1;
+  min-width: 0;
+}
+.crop-actions {
+  display: flex;
+  gap: 6px;
+}
+
+/* Header row of a floating card: the close button sits at its right end. */
+.add-head-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.settings-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+@media (max-width: 820px) {
+  .profile-card-body {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+  .profile-accounts {
+    flex: none;
+    max-height: 260px;
+  }
+}
+.profile-results {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.profile-results li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.profile-results .profile-result-name {
+  font-weight: 600;
+}
+.profile-results li.ok .profile-result-name {
+  color: var(--ok);
+}
+.profile-results li.bad .profile-result-name {
+  color: var(--bad);
+}
+

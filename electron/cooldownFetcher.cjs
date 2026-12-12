@@ -223,6 +223,7 @@ async function readCompetitiveMatches(steamId64) {
 }
 
 module.exports = {
+  sessionFor,
   applySteamCookies,
   forgetSession,
   clearLegacySessions,

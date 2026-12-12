@@ -1,13 +1,14 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Account, AppSettings, Cs2TabId, CooldownProgress, DataFolderInfo, LoginStart, MailGuardCode, SavedMail, SignupCredentials, SignupMode, VaultStatus } from "./types";
 import { presetForEmail } from "./mailPresets";
 import { ACCENT_PRESETS, BACKGROUND_PRESETS, DEFAULT_ACCENT, DEFAULT_BACKGROUND, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP, applyAppearance } from "./appearance";
 import { displayStatus } from "./status";
-import { VaultSetup, VaultUnlock } from "./Vault";
+import { VaultReset, VaultSetup, VaultUnlock } from "./Vault";
 import { AccountDrawer } from "./AccountPanel";
+import { ProfileCard } from "./ProfileCard";
 import { Cs2Window, cs2TabFrom } from "./Cs2Window";
-import { Avatar, Badge, Count, Frame, Pill, UpdateButton, errorText, guardNotice, isClear, signInBlock, signInHint, useCooldownClock } from "./shared";
-import { Icon } from "./Icon";
+import { Avatar, Badge, Count, Frame, Pill, SettingCard, SettingItem, SettingsPaneHead, Switch, UpdateButton, errorText, guardNotice, isClear, signInBlock, signInHint, useCooldownClock } from "./shared";
+import { Icon, type IconName } from "./Icon";
 import { copyToClipboard } from "./clipboard";
 import { CommandPalette, ShortcutsDialog, type PaletteCommand } from "./CommandPalette";
 
@@ -110,12 +111,19 @@ function MainApp() {
   if (!vault.unlocked) {
     return (
       <Frame showVersion boxed={!expanded}>
-        <VaultUnlock onDone={onVaultOpened} />
+        <VaultUnlock onDone={onVaultOpened} helloEnabled={vault.helloEnabled === true} />
+      </Frame>
+    );
+  }
+  if (vault.resetRequired) {
+    return (
+      <Frame showVersion boxed={!expanded}>
+        <VaultReset onDone={onVaultOpened} />
       </Frame>
     );
   }
   return (
-    <Frame showVersion onLock={lockVault}>
+    <Frame showVersion maximizable onLock={lockVault}>
       <Dashboard />
     </Frame>
   );
@@ -138,11 +146,30 @@ function formatMailTime(ms: number, clock24: boolean): string {
   });
 }
 
+// Time of day for the progress log, in the chosen clock format.
+function formatLogTime(ms: number, clock24: boolean): string {
+  return new Date(ms).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: clock24 ? "h23" : "h12",
+  });
+}
+
 // How many of the newest Steam Guard codes the mail codes section lists.
 const MAIL_CODES_SHOWN = 3;
 // Settings that have a custom color picker and a live preview while it is dragged.
 type ColorKey = "accentColor" | "backgroundColor";
 const CLOCK24_KEY = "nyx.clock24";
+// Sections of the Settings page, shown in the left rail in this order.
+type SettingsTab = "general" | "appearance" | "security" | "data" | "accounts";
+const SETTINGS_TABS: { id: SettingsTab; label: string; icon: IconName }[] = [
+  { id: "general", label: "General", icon: "sliders" },
+  { id: "appearance", label: "Appearance", icon: "palette" },
+  { id: "security", label: "Security", icon: "shield" },
+  { id: "data", label: "Data", icon: "folder" },
+  { id: "accounts", label: "Accounts", icon: "users" },
+];
 
 function rank(status: ReturnType<typeof displayStatus>): number {
   if (status.kind === "blocked") return 0;
@@ -177,11 +204,24 @@ function Dashboard() {
     };
   }, [error, notice, noticeHover]);
   const [busy, setBusy] = useState(false);
+  // A sync or full cooldown check was requested and is waiting in the main process queue, or running.
+  // Its button stays usable so another click is ignored rather than refused.
+  const [syncPending, setSyncPending] = useState(false);
+  const [refreshPending, setRefreshPending] = useState(false);
+  // Height of the progress log in px, set by dragging it. Null uses the default height.
+  const [logHeight, setLogHeight] = useState<number | null>(null);
   // The card whose CS2 options menu is open, or null.
   const [cs2MenuId, setCs2MenuId] = useState<string | null>(null);
   // Add-account card: closed by default, with a sign-in tab and a create tab.
+  const [profileOpen, setProfileOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  // Windows Hello unlock state for the settings row. Null until the vault status loads.
+  const [helloOn, setHelloOn] = useState<boolean | null>(null);
+  // null until checked. False when this PC does not support Windows Hello.
+  const [helloSupported, setHelloSupported] = useState<boolean | null>(null);
+  const [helloPending, setHelloPending] = useState(false);
   // Ctrl+K command palette. Dashboard unmounts on lock, which closes it.
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Ctrl+/ keyboard shortcut list.
@@ -222,6 +262,9 @@ function Dashboard() {
   // Mailbox settings saved in the vault (without the password), and whether to save the next ones.
   const [savedMail, setSavedMail] = useState<SavedMail | null>(null);
   const [saveMailChoice, setSaveMailChoice] = useState(false);
+  // Whether a Steam Web API key is saved in the vault (null while locked), and the key being typed.
+  const [steamKeySaved, setSteamKeySaved] = useState<boolean | null>(null);
+  const [steamKeyInput, setSteamKeyInput] = useState("");
   // The open signup. Username and password are editable, so they are kept apart from it.
   const [signup, setSignup] = useState<SignupCredentials | null>(null);
   const [signupUser, setSignupUser] = useState("");
@@ -238,6 +281,12 @@ function Dashboard() {
     phase: null,
     log: [],
   });
+  // Progress log list. It is kept scrolled to the newest entry at the bottom.
+  const progressLogRef = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    const list = progressLogRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [progress.log.length, logHeight]);
 
   // Keyboard shortcuts. The listener is registered once and calls the latest handler from shortcutRef,
   // which is assigned on every render so it sees current state (see SHORTCUTS in CommandPalette.tsx).
@@ -318,31 +367,60 @@ function Dashboard() {
     return result;
   }, [accounts, now]);
 
-  // Runs an IPC call with busy/error handling. Returns true on success.
-  async function run(action: () => Promise<Account[]>): Promise<boolean> {
-    setBusy(true);
+  // Runs a sync or cooldown check. The main process queues it behind any run already in progress.
+  async function queuedRun(
+    kind: "sync" | "refresh",
+    action: () => Promise<Account[]>,
+    doneText: string,
+  ) {
+    if (kind === "sync" ? syncPending : refreshPending) return;
+    if (progress.running) setNotice("Queued. It starts when the current run finishes.");
+    const setPending = kind === "sync" ? setSyncPending : setRefreshPending;
+    setPending(true);
     try {
       setError(null);
       setAccounts(await action());
-      return true;
+      setNotice(doneText);
     } catch (e) {
       setError(errorText(e));
-      return false;
     } finally {
-      setBusy(false);
+      setPending(false);
     }
   }
 
-  async function syncFromSteam() {
-    if (await run(() => window.sah.importRemembered())) {
-      setNotice("Synced accounts from Steam.");
-    }
+  function syncFromSteam() {
+    return queuedRun("sync", () => window.sah.importRemembered(), "Synced accounts from Steam.");
   }
 
-  async function refreshAll() {
-    if (await run(() => window.sah.refreshAllCooldowns())) {
-      setNotice("Cooldowns refreshed for accounts with a saved login.");
-    }
+  function refreshAll() {
+    return queuedRun(
+      "refresh",
+      () => window.sah.refreshAllCooldowns(),
+      "Cooldowns refreshed for accounts with a saved login.",
+    );
+  }
+
+  // Dragging the grip under the progress log up or down changes the log's height.
+  function startLogResize(event: React.PointerEvent<HTMLDivElement>) {
+    const list = progressLogRef.current;
+    if (!list || event.button !== 0) return;
+    event.preventDefault();
+    const startY = event.clientY;
+    const startHeight = list.getBoundingClientRect().height;
+    const minHeight = 48;
+    const maxHeight = window.innerHeight * 0.6;
+    const move = (e: PointerEvent) => {
+      const next = Math.min(maxHeight, Math.max(minHeight, startHeight + e.clientY - startY));
+      setLogHeight(Math.round(next));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      document.body.classList.remove("log-resizing");
+    };
+    document.body.classList.add("log-resizing");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
   }
 
   // Clicking a card shows that account in the drawer.
@@ -476,6 +554,7 @@ function Dashboard() {
 
   function toggleMailCodes() {
     const next = !mailCodesOpen;
+    if (next) setSettingsOpen(false);
     setMailCodesOpen(next);
     if (next && savedMail) loadMailCodes();
   }
@@ -652,8 +731,42 @@ function Dashboard() {
 
   // Opens or closes the settings card. The saved notification values load on first open.
   function toggleSettings() {
+    if (!settingsOpen) {
+      // Settings takes the panel area, so the other side panels close when it opens.
+      setProfileOpen(false);
+      setMailCodesOpen(false);
+      setAddOpen(false);
+    }
     setSettingsOpen((open) => !open);
+    window.sah.vaultStatus().then((s) => setHelloOn(s.helloEnabled === true)).catch(() => undefined);
+    window.sah.vaultHelloAvailable().then(setHelloSupported).catch(() => setHelloSupported(false));
     if (!settings) window.sah.getSettings().then(setSettings).catch(() => undefined);
+    window.sah
+      .getSteamKeyStatus()
+      .then((status) => setSteamKeySaved(status ? status.saved : null))
+      .catch(() => setSteamKeySaved(null));
+  }
+
+  // Saves the Steam Web API key in the vault. The key is cleared from the field once saved.
+  async function saveSteamKey() {
+    try {
+      await window.sah.saveSteamKey(steamKeyInput);
+      setSteamKeyInput("");
+      setSteamKeySaved(true);
+      setNotice("Steam Web API key saved. Sync from Steam uses it while the vault is unlocked.");
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  async function clearSteamKey() {
+    try {
+      await window.sah.clearSteamKey();
+      setSteamKeySaved(false);
+      setNotice("Steam Web API key removed.");
+    } catch (err) {
+      setError(errorText(err));
+    }
   }
 
   // Saves preferences. The controls change at once and are reverted if saving fails. The colors are
@@ -678,6 +791,31 @@ function Dashboard() {
   function changeSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
     return changeSettings({ [key]: value } as Partial<AppSettings>);
   }
+
+  // Takes an account off the hidden list. Sync from Steam can add it again on its next run.
+  async function showHiddenAccount(steamId64: string) {
+    try {
+      setSettings(await window.sah.unhideAccount(steamId64));
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  // When the Accounts tab opens, fetches pictures for hidden accounts saved without one.
+  // Only the hidden list is merged, so other settings changed meanwhile are kept.
+  useEffect(() => {
+    if (!settingsOpen || settingsTab !== "accounts") return;
+    let active = true;
+    window.sah
+      .fillHiddenPictures()
+      .then((updated) => {
+        if (active) setSettings((current) => (current ? { ...current, hiddenSteamIds: updated.hiddenSteamIds } : updated));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [settingsOpen, settingsTab]);
 
   // Interface size: the slider moves a draft, and the value is saved (which resizes the windows)
   // when the slider is released.
@@ -719,6 +857,35 @@ function Dashboard() {
     };
   }, [progress.running, progress.kind]);
 
+  // Turns the Windows Hello unlock on (or replaces its key) or off. Enabling shows a Hello prompt;
+  // the master password is unchanged. Used by the settings row and the palette.
+  async function setHelloUnlock(enable: boolean) {
+    setHelloPending(true);
+    setError(null);
+    try {
+      const status = enable ? await window.sah.vaultHelloEnable() : await window.sah.vaultHelloDisable();
+      setHelloOn(status.helloEnabled === true);
+      setNotice(status.helloEnabled ? "Windows Hello unlock is on." : "Windows Hello unlock is off.");
+    } catch (e) {
+      setError(errorText(e));
+      // A failed enable or disable can still change the stored state (for example, a cancelled
+      // re-enroll turns Hello off), so read it back.
+      window.sah.vaultStatus().then((s) => setHelloOn(s.helloEnabled === true)).catch(() => undefined);
+    } finally {
+      setHelloPending(false);
+    }
+  }
+
+  // Palette entry: flips the current state.
+  async function toggleHelloUnlock() {
+    try {
+      const status = await window.sah.vaultStatus();
+      await setHelloUnlock(!status.helloEnabled);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
+
   // Entries for the command palette. Actions that the toolbar disables while a check runs are left out.
   const idle = !busy && !progress.running;
   const paletteCommands: PaletteCommand[] = [
@@ -732,6 +899,7 @@ function Dashboard() {
     ...(savedMail
       ? [{ id: "mail", label: mailCodesOpen ? "Hide mail codes" : "Mail codes", hint: "Steam Guard codes from the saved mailbox", icon: "mail" as const, run: toggleMailCodes }]
       : []),
+    { id: "profile", label: profileOpen ? "Close personalization" : "Personalization", hint: "Nickname and picture for accounts", icon: "pencil" as const, run: () => setProfileOpen((open) => !open) },
     { id: "settings", label: settingsOpen ? "Close settings" : "Settings", icon: "settings" as const, run: toggleSettings },
     { id: "shortcuts", label: "Keyboard shortcuts", hint: "Ctrl+/", icon: "help" as const, run: () => setShortcutsOpen(true) },
     {
@@ -759,6 +927,13 @@ function Dashboard() {
           },
         ]
       : []),
+    {
+      id: "hello",
+      label: "Toggle Windows Hello unlock",
+      hint: "Adds or removes Windows Hello as an unlock option (master password stays)",
+      icon: "key" as const,
+      run: toggleHelloUnlock,
+    },
     {
       id: "lock",
       label: "Lock vault",
@@ -821,8 +996,8 @@ function Dashboard() {
       <div className="toolbar">
         <div className="toolbar-start">
           <div className="counts">
-            <Count icon="clock" value={counts.blocked} label="cooldown" tone="warn" />
-            <Count icon="check" value={counts.clear} label="clear" tone="ok" />
+            <Count icon="cooldown" value={counts.blocked} label="on cooldown" tone="warn" />
+            <Count icon="check" value={counts.clear} label="none" tone="ok" />
             <Count icon="help" value={counts.unknown} label="unknown" tone="muted" />
           </div>
           {(error || notice) && (
@@ -858,7 +1033,7 @@ function Dashboard() {
             title={refreshing ? checkingLabel : "Refresh cooldowns"}
             aria-label="Refresh cooldowns"
             onClick={refreshAll}
-            disabled={busy || progress.running}
+            disabled={refreshPending}
           >
             <Icon name="refresh" />
             <span>Refresh cooldowns</span>
@@ -868,7 +1043,7 @@ function Dashboard() {
             title={syncing ? "Syncing from Steam..." : "Sync from Steam"}
             aria-label="Sync from Steam"
             onClick={syncFromSteam}
-            disabled={busy || progress.running}
+            disabled={syncPending}
           >
             <Icon name="download" />
             <span>Sync from Steam</span>
@@ -888,7 +1063,10 @@ function Dashboard() {
             className={`icon-btn labelled${addOpen ? " active" : ""}`}
             title="Add account"
             aria-label="Add account"
-            onClick={() => setAddOpen((open) => !open)}
+            onClick={() => {
+              setSettingsOpen(false);
+              setAddOpen((open) => !open);
+            }}
           >
             <Icon name="userPlus" />
             <span>Add account</span>
@@ -901,6 +1079,18 @@ function Dashboard() {
           >
             <Icon name="settings" />
             <span>Settings</span>
+          </button>
+          <button
+            className={`icon-btn labelled${profileOpen ? " active" : ""}`}
+            title="Personalization"
+            aria-label="Personalization"
+            onClick={() => {
+              setSettingsOpen(false);
+              setProfileOpen((open) => !open);
+            }}
+          >
+            <Icon name="pencil" />
+            <span>Personalization</span>
           </button>
           <button
             className={`icon-btn${paletteOpen ? " active" : ""}`}
@@ -927,183 +1117,359 @@ function Dashboard() {
       <div className="dash-body">
       {settingsOpen && (
         <section className="settings-page" aria-label="Settings">
-          <h2 className="settings-page-title">Settings</h2>
-          <div className="settings-group">
-            <span className="settings-group-title">General</span>
-            <div className="settings-row">
-              <span className="settings-label">Time format</span>
-              <div className="settings-control">
-                <div className="seg" role="group" aria-label="Time format">
-                  <button className={!clock24 ? "on" : ""} aria-pressed={!clock24} onClick={() => setClock(false)}>
-                    12h
-                  </button>
-                  <button className={clock24 ? "on" : ""} aria-pressed={clock24} onClick={() => setClock(true)}>
-                    24h
-                  </button>
-                </div>
-              </div>
+          <div className="settings-page-head">
+            <div className="settings-title">
+              <Icon name="settings" size={16} />
+              <h2 className="settings-page-title">Settings</h2>
             </div>
-            <div className="settings-row">
-              <span className="settings-label">Windows notifications</span>
-              <div className="settings-control">
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={settings?.notifyCooldownEnd ?? false}
-                    disabled={!settings}
-                    onChange={(e) => changeSetting("notifyCooldownEnd", e.target.checked)}
-                  />
-                  Notify when a cooldown ends
-                </label>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={settings?.notifyCheckFailed ?? false}
-                    disabled={!settings}
-                    onChange={(e) => changeSetting("notifyCheckFailed", e.target.checked)}
-                  />
-                  Notify when a cooldown check fails
-                </label>
-              </div>
-            </div>
+            <button className="ghost icon-only" title="Close settings" aria-label="Close settings" onClick={toggleSettings}>
+              <Icon name="x" size={14} />
+            </button>
           </div>
 
-          <div className="settings-group">
-            <span className="settings-group-title">Appearance</span>
-            <div className="settings-row">
-              <span className="settings-label">Interface size</span>
-              <div className="settings-control">
-                <div className="scale-row">
-                  <input
-                    type="range"
-                    className="scale-slider"
-                    aria-label="Interface size"
-                    min={UI_SCALE_MIN}
-                    max={UI_SCALE_MAX}
-                    step={UI_SCALE_STEP}
-                    value={scaleDraft ?? settings?.uiScale ?? 1}
-                    disabled={!settings}
-                    onChange={(e) => setScaleDraft(Number(e.target.value))}
-                    onPointerUp={commitScale}
-                    onKeyUp={commitScale}
-                    onBlur={commitScale}
-                  />
-                  <span className="scale-value">{Math.round((scaleDraft ?? settings?.uiScale ?? 1) * 100)}%</span>
-                  <button
-                    className="ghost small"
-                    disabled={!settings || (settings.uiScale === 1 && scaleDraft === null)}
-                    onClick={() => {
-                      setScaleDraft(null);
-                      changeSetting("uiScale", 1);
-                    }}
-                  >
-                    Reset
-                  </button>
-                </div>
-                <span className="settings-hint">Scales text and controls on top of Windows display scaling. The window resizes to match.</span>
-              </div>
-            </div>
-            <div className="settings-row">
-              <span className="settings-label">Accent</span>
-              <div className="settings-control">
-                <div className="swatches" role="group" aria-label="Accent color">
-                  {ACCENT_PRESETS.map((preset) => (
-                    <button
-                      key={preset.hex}
-                      className={`swatch${settings?.accentColor === preset.hex ? " on" : ""}`}
-                      style={{ background: preset.hex }}
-                      title={preset.label}
-                      aria-label={`Accent ${preset.label}`}
-                      aria-pressed={settings?.accentColor === preset.hex}
-                      disabled={!settings}
-                      onClick={() => changeSetting("accentColor", preset.hex)}
-                    />
-                  ))}
-                  <label className="swatch swatch-custom" title="Custom accent color">
-                    <input
-                      type="color"
-                      aria-label="Custom accent color"
-                      value={colorDraft.accentColor ?? settings?.accentColor ?? DEFAULT_ACCENT}
-                      disabled={!settings}
-                      onChange={(e) => previewColor("accentColor", e.target.value)}
-                    />
-                  </label>
-                </div>
-              </div>
-            </div>
-            <div className="settings-row">
-              <span className="settings-label">Background</span>
-              <div className="settings-control">
-                <div className="swatches" role="group" aria-label="Background color">
-                  {BACKGROUND_PRESETS.map((preset) => (
-                    <button
-                      key={preset.hex}
-                      className={`swatch${settings?.backgroundColor === preset.hex ? " on" : ""}`}
-                      style={{ background: preset.hex }}
-                      title={preset.label}
-                      aria-label={`Background ${preset.label}`}
-                      aria-pressed={settings?.backgroundColor === preset.hex}
-                      disabled={!settings}
-                      onClick={() => changeSetting("backgroundColor", preset.hex)}
-                    />
-                  ))}
-                  <label className="swatch swatch-custom" title="Custom background color">
-                    <input
-                      type="color"
-                      aria-label="Background color"
-                      value={colorDraft.backgroundColor ?? settings?.backgroundColor ?? DEFAULT_BACKGROUND}
-                      disabled={!settings}
-                      onChange={(e) => previewColor("backgroundColor", e.target.value)}
-                    />
-                  </label>
-                </div>
-                <div className="settings-actions">
-                  <button
-                    className="ghost small"
-                    disabled={!settings}
-                    onClick={() => changeSettings({ accentColor: DEFAULT_ACCENT, backgroundColor: DEFAULT_BACKGROUND })}
-                  >
-                    Reset colors
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
+          <div className="settings-body">
+            <nav className="settings-nav" aria-label="Settings sections">
+              {SETTINGS_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  className={`settings-nav-item${settingsTab === tab.id ? " on" : ""}`}
+                  aria-current={settingsTab === tab.id ? "page" : undefined}
+                  onClick={() => setSettingsTab(tab.id)}
+                >
+                  <Icon name={tab.icon} size={15} />
+                  <span>{tab.label}</span>
+                </button>
+              ))}
+            </nav>
 
-          <div className="settings-group">
-            <span className="settings-group-title">Data</span>
-            <div className="settings-row">
-              <span className="settings-label">Data folder</span>
-              <div className="settings-control">
-                <span className="data-path" title={dataFolder?.dir}>
-                  {dataFolder ? dataFolder.dir : "Loading..."}
-                </span>
-                <div className="data-actions">
-                  <button className="ghost small" onClick={openDataFolder} disabled={!dataFolder}>
-                    <Icon name="globe" size={13} />
-                    Open folder
-                  </button>
-                  <button className="ghost small" onClick={chooseDataTarget} disabled={busy || !dataFolder}>
-                    <Icon name="download" size={13} />
-                    Move data...
-                  </button>
-                </div>
-                {dataMoveTarget && (
-                  <div className="data-move">
-                    <span>
-                      Copy Nyx data to <span className="data-path">{dataMoveTarget}</span> and restart? The current copy is kept as a backup.
-                    </span>
-                    <div className="data-actions">
-                      <button className="small" onClick={moveData} disabled={busy}>
-                        Move and restart
+            <div className="settings-pane">
+              {settingsTab === "general" && (
+                <>
+                  <SettingsPaneHead icon="sliders" title="General" text="How times are shown and when Nyx alerts you." />
+                  <SettingCard>
+                    <SettingItem icon="clock" title="Time format" hint="Cooldown times and mail codes.">
+                      <div className="seg" role="group" aria-label="Time format">
+                        <button className={!clock24 ? "on" : ""} aria-pressed={!clock24} onClick={() => setClock(false)}>
+                          12h
+                        </button>
+                        <button className={clock24 ? "on" : ""} aria-pressed={clock24} onClick={() => setClock(true)}>
+                          24h
+                        </button>
+                      </div>
+                    </SettingItem>
+                  </SettingCard>
+                  <SettingCard>
+                    <SettingItem icon="bell" title="Notify when a cooldown ends" hint="Windows notification when an account is ready to use.">
+                      <Switch
+                        label="Notify when a cooldown ends"
+                        checked={settings?.notifyCooldownEnd ?? false}
+                        disabled={!settings}
+                        onChange={(on) => changeSetting("notifyCooldownEnd", on)}
+                      />
+                    </SettingItem>
+                    <SettingItem icon="alert" title="Notify when a check fails" hint="Windows notification when a cooldown check cannot finish.">
+                      <Switch
+                        label="Notify when a cooldown check fails"
+                        checked={settings?.notifyCheckFailed ?? false}
+                        disabled={!settings}
+                        onChange={(on) => changeSetting("notifyCheckFailed", on)}
+                      />
+                    </SettingItem>
+                  </SettingCard>
+                  <SettingCard>
+                    <SettingItem icon="monitor" title="Hide from screen capture" hint="Keeps Nyx out of screenshots and screen sharing.">
+                      <Switch
+                        label="Hide Nyx from screenshots and screen sharing"
+                        checked={settings?.streamproof ?? false}
+                        disabled={!settings}
+                        onChange={(on) => changeSetting("streamproof", on)}
+                      />
+                    </SettingItem>
+                  </SettingCard>
+                </>
+              )}
+
+              {settingsTab === "appearance" && (
+                <>
+                  <SettingsPaneHead icon="palette" title="Appearance" text="Size and colors of the interface." />
+                  <SettingCard>
+                    <SettingItem
+                      wide
+                      icon="maximize"
+                      title="Interface size"
+                      hint="Scales text and controls on top of Windows display scaling. The window resizes to match."
+                    >
+                      <div className="scale-row">
+                        <input
+                          type="range"
+                          className="scale-slider"
+                          aria-label="Interface size"
+                          min={UI_SCALE_MIN}
+                          max={UI_SCALE_MAX}
+                          step={UI_SCALE_STEP}
+                          value={scaleDraft ?? settings?.uiScale ?? 1}
+                          disabled={!settings}
+                          onChange={(e) => setScaleDraft(Number(e.target.value))}
+                          onPointerUp={commitScale}
+                          onKeyUp={commitScale}
+                          onBlur={commitScale}
+                        />
+                        <span className="scale-value">{Math.round((scaleDraft ?? settings?.uiScale ?? 1) * 100)}%</span>
+                        <button
+                          className="ghost small"
+                          disabled={!settings || (settings.uiScale === 1 && scaleDraft === null)}
+                          onClick={() => {
+                            setScaleDraft(null);
+                            changeSetting("uiScale", 1);
+                          }}
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </SettingItem>
+                  </SettingCard>
+                  <SettingCard>
+                    <SettingItem icon="palette" title="Accent" hint="Buttons, highlights and the active state.">
+                      <div className="swatches" role="group" aria-label="Accent color">
+                        {ACCENT_PRESETS.map((preset) => (
+                          <button
+                            key={preset.hex}
+                            className={`swatch${settings?.accentColor === preset.hex ? " on" : ""}`}
+                            style={{ background: preset.hex }}
+                            title={preset.label}
+                            aria-label={`Accent ${preset.label}`}
+                            aria-pressed={settings?.accentColor === preset.hex}
+                            disabled={!settings}
+                            onClick={() => changeSetting("accentColor", preset.hex)}
+                          />
+                        ))}
+                        <label className="swatch swatch-custom" title="Custom accent color">
+                          <input
+                            type="color"
+                            aria-label="Custom accent color"
+                            value={colorDraft.accentColor ?? settings?.accentColor ?? DEFAULT_ACCENT}
+                            disabled={!settings}
+                            onChange={(e) => previewColor("accentColor", e.target.value)}
+                          />
+                        </label>
+                      </div>
+                    </SettingItem>
+                    <SettingItem icon="layers" title="Background" hint="Window background behind the account list.">
+                      <div className="swatches" role="group" aria-label="Background color">
+                        {BACKGROUND_PRESETS.map((preset) => (
+                          <button
+                            key={preset.hex}
+                            className={`swatch${settings?.backgroundColor === preset.hex ? " on" : ""}`}
+                            style={{ background: preset.hex }}
+                            title={preset.label}
+                            aria-label={`Background ${preset.label}`}
+                            aria-pressed={settings?.backgroundColor === preset.hex}
+                            disabled={!settings}
+                            onClick={() => changeSetting("backgroundColor", preset.hex)}
+                          />
+                        ))}
+                        <label className="swatch swatch-custom" title="Custom background color">
+                          <input
+                            type="color"
+                            aria-label="Background color"
+                            value={colorDraft.backgroundColor ?? settings?.backgroundColor ?? DEFAULT_BACKGROUND}
+                            disabled={!settings}
+                            onChange={(e) => previewColor("backgroundColor", e.target.value)}
+                          />
+                        </label>
+                      </div>
+                      <button
+                        className="ghost small"
+                        disabled={!settings}
+                        onClick={() => changeSettings({ accentColor: DEFAULT_ACCENT, backgroundColor: DEFAULT_BACKGROUND })}
+                      >
+                        <Icon name="rotateCcw" size={13} />
+                        Reset colors
                       </button>
-                      <button className="ghost small" onClick={() => setDataMoveTarget(null)} disabled={busy}>
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+                    </SettingItem>
+                  </SettingCard>
+                </>
+              )}
+
+              {settingsTab === "security" && (
+                <>
+                  <SettingsPaneHead
+                    icon="shield"
+                    title="Security"
+                    text="Ways to unlock the vault. The master password and recovery code always work."
+                  />
+                  <SettingCard>
+                    <SettingItem
+                      icon="lock"
+                      title={
+                        <>
+                          Windows Hello
+                          <span className={`set-status${helloOn ? " ok" : ""}`}>
+                            {helloOn === null
+                              ? "Checking"
+                              : helloOn
+                                ? "On"
+                                : helloSupported === false
+                                  ? "Unavailable"
+                                  : "Off"}
+                          </span>
+                        </>
+                      }
+                      hint={
+                        helloOn === null
+                          ? "Checking Windows Hello..."
+                          : helloSupported === false && !helloOn
+                            ? "Windows Hello is not available on this PC. The master password and recovery code still work."
+                          : helloOn
+                            ? "Unlock the vault from the lock screen with Windows Hello."
+                            : "Unlock with the master password or recovery code. Turn on to unlock with Windows Hello instead."
+                      }
+                    >
+                      <div className="data-actions">
+                        {helloOn ? (
+                          <>
+                            <button
+                              className="ghost small"
+                              title="Creates a new Windows Hello key and replaces the old one"
+                              onClick={() => setHelloUnlock(true)}
+                              disabled={busy || helloPending}
+                            >
+                              Set up again
+                            </button>
+                            <button className="ghost small" onClick={() => setHelloUnlock(false)} disabled={busy || helloPending}>
+                              Turn off
+                            </button>
+                          </>
+                        ) : helloSupported === false ? null : (
+                          <button className="small" onClick={() => setHelloUnlock(true)} disabled={busy || helloPending || helloOn === null || helloSupported === null}>
+                            <Icon name="key" size={13} />
+                            Set up Windows Hello
+                          </button>
+                        )}
+                      </div>
+                      {helloPending && <span className="set-note">Approve the Windows Hello prompt to continue.</span>}
+                    </SettingItem>
+                  </SettingCard>
+                </>
+              )}
+
+              {settingsTab === "data" && (
+                <>
+                  <SettingsPaneHead icon="folder" title="Data" text="Where Nyx keeps the vault and its files, and the Steam API key." />
+                  <SettingCard>
+                    <SettingItem
+                      wide
+                      icon="folder"
+                      title="Data folder"
+                      hint={
+                        <span className="data-path" title={dataFolder?.dir}>
+                          {dataFolder ? dataFolder.dir : "Loading..."}
+                        </span>
+                      }
+                    >
+                      <div className="data-actions">
+                        <button className="ghost small" onClick={openDataFolder} disabled={!dataFolder}>
+                          <Icon name="globe" size={13} />
+                          Open folder
+                        </button>
+                        <button className="ghost small" onClick={chooseDataTarget} disabled={busy || !dataFolder}>
+                          <Icon name="download" size={13} />
+                          Move data...
+                        </button>
+                      </div>
+                      {dataMoveTarget && (
+                        <div className="data-move">
+                          <span>
+                            Copy Nyx data to <span className="data-path">{dataMoveTarget}</span> and restart? The current copy is kept as a backup.
+                          </span>
+                          <div className="data-actions">
+                            <button className="small" onClick={moveData} disabled={busy}>
+                              Move and restart
+                            </button>
+                            <button className="ghost small" onClick={() => setDataMoveTarget(null)} disabled={busy}>
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </SettingItem>
+                  </SettingCard>
+                  <SettingCard>
+                    <SettingItem
+                      wide
+                      icon="key"
+                      title={
+                        <>
+                          Steam Web API key
+                          {steamKeySaved !== null && (
+                            <span className={`set-status${steamKeySaved ? " ok" : ""}`}>{steamKeySaved ? "Saved" : "Not set"}</span>
+                          )}
+                        </>
+                      }
+                      hint={
+                        steamKeySaved === null
+                          ? "Unlock the vault to see or change the key."
+                          : steamKeySaved
+                            ? "Sync from Steam reads names and avatars in one request."
+                            : "Without a key, Sync from Steam reads each profile page, which Steam rate-limits."
+                      }
+                    >
+                      {steamKeySaved !== null && (
+                        <div className="data-actions">
+                          <input
+                            type="password"
+                            aria-label="Steam Web API key"
+                            placeholder={steamKeySaved ? "Replace key" : "32-character key"}
+                            value={steamKeyInput}
+                            onChange={(e) => setSteamKeyInput(e.target.value)}
+                            autoComplete="off"
+                          />
+                          <button className="small" onClick={saveSteamKey} disabled={busy || steamKeyInput.trim() === ""}>
+                            Save key
+                          </button>
+                          {steamKeySaved && (
+                            <button className="ghost small" onClick={clearSteamKey} disabled={busy}>
+                              Remove key
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </SettingItem>
+                  </SettingCard>
+                </>
+              )}
+
+              {settingsTab === "accounts" && (
+                <>
+                  <SettingsPaneHead
+                    icon="users"
+                    title="Accounts"
+                    text="Accounts hidden from the panel. Sync from Steam skips them until you show them again."
+                  />
+                  <SettingCard>
+                    {settings && settings.hiddenSteamIds.length > 0 ? (
+                      settings.hiddenSteamIds.map((hidden) => (
+                        <div className="hidden-row" key={hidden.steamId64}>
+                          <Avatar url={hidden.avatarUrl} name={hidden.name} size="sm" />
+                          <div className="set-text">
+                            <span className="hidden-name">{hidden.name || "Unnamed account"}</span>
+                            <span className="data-path">{hidden.steamId64}</span>
+                          </div>
+                          <button className="ghost small" onClick={() => showHiddenAccount(hidden.steamId64)}>
+                            <Icon name="eye" size={13} />
+                            Show again
+                          </button>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="set-empty">
+                        <Icon name="eye" size={18} />
+                        <span>No hidden accounts.</span>
+                      </div>
+                    )}
+                  </SettingCard>
+                </>
+              )}
             </div>
           </div>
         </section>
@@ -1123,6 +1489,14 @@ function Dashboard() {
               >
                 <Icon name="refresh" />
                 <span>Check again</span>
+              </button>
+              <button
+                className="ghost icon-only"
+                title="Close mail codes"
+                aria-label="Close mail codes"
+                onClick={() => setMailCodesOpen(false)}
+              >
+                <Icon name="x" size={14} />
               </button>
             </div>
           </div>
@@ -1158,6 +1532,10 @@ function Dashboard() {
         </section>
       )}
 
+      {profileOpen && !settingsOpen && (
+        <ProfileCard accounts={accounts} onNotice={setNotice} onClose={() => setProfileOpen(false)} />
+      )}
+
       {addOpen && !settingsOpen && (
         <section className={`add-card${signingIn ? " busy" : ""}`} aria-busy={signingIn ? true : undefined}>
           {signingIn && (
@@ -1175,24 +1553,34 @@ function Dashboard() {
                 Create
               </button>
             </div>
-            {addTab === "create" && !newLoginGuard && !signup && (
-              <div className="seg" role="group" aria-label="Signup window">
-                <button
-                  className={signupMode === "browser" ? "on" : ""}
-                  aria-pressed={signupMode === "browser"}
-                  onClick={() => setSignupMode("browser")}
-                >
-                  In-Browser
-                </button>
-                <button
-                  className={signupMode === "embedded" ? "on" : ""}
-                  aria-pressed={signupMode === "embedded"}
-                  onClick={() => setSignupMode("embedded")}
-                >
-                  Pop-Up Window
-                </button>
-              </div>
-            )}
+            <div className="add-head-end">
+              {addTab === "create" && !newLoginGuard && !signup && (
+                <div className="seg" role="group" aria-label="Signup window">
+                  <button
+                    className={signupMode === "browser" ? "on" : ""}
+                    aria-pressed={signupMode === "browser"}
+                    onClick={() => setSignupMode("browser")}
+                  >
+                    In-Browser
+                  </button>
+                  <button
+                    className={signupMode === "embedded" ? "on" : ""}
+                    aria-pressed={signupMode === "embedded"}
+                    onClick={() => setSignupMode("embedded")}
+                  >
+                    Pop-Up Window
+                  </button>
+                </div>
+              )}
+              <button
+                className="ghost icon-only"
+                title="Close add account"
+                aria-label="Close add account"
+                onClick={() => setAddOpen(false)}
+              >
+                <Icon name="x" size={14} />
+              </button>
+            </div>
           </div>
 
           {newLoginGuard ? (
@@ -1393,11 +1781,31 @@ function Dashboard() {
             />
           </div>
           {progress.log.length > 0 && (
-            <ol className="progress-log">
-              {progress.log.map((line, index) => (
-                <li key={`${index}-${line}`}>{line}</li>
+            <ol
+              ref={progressLogRef}
+              className="progress-log"
+              style={logHeight ? { height: logHeight, maxHeight: "none" } : undefined}
+            >
+              {progress.log.map((entry, index) => (
+                <li key={`${index}-${entry.at}`}>
+                  <span className="log-time">{formatLogTime(entry.at, clock24)}</span>
+                  <span className="log-text">
+                    {entry.text}
+                    {entry.until !== null && ` until ${formatMailTime(entry.until, clock24)}`}
+                  </span>
+                </li>
               ))}
             </ol>
+          )}
+          {progress.log.length > 0 && (
+            <div
+              className="progress-grip"
+              onPointerDown={startLogResize}
+              title="Drag to resize"
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize progress log"
+            />
           )}
         </div>
       )}

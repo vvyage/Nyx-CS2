@@ -1,4 +1,4 @@
-﻿const { test } = require("node:test");
+const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -11,7 +11,39 @@ function tempFile() {
   return { dir, file: path.join(dir, "settings.json") };
 }
 
-const APPEARANCE_DEFAULTS = { uiScale: 1, accentColor: "#a78bfa", backgroundColor: "#0b0d13", windowBounds: null };
+const APPEARANCE_DEFAULTS = {
+  streamproof: false,
+  uiScale: 1,
+  accentColor: "#a78bfa",
+  backgroundColor: "#0b0d13",
+  windowBounds: null,
+  hiddenSteamIds: [],
+};
+
+test("hidden accounts keep unique 17-digit SteamIDs with trimmed names", () => {
+  const good = "76561198000000001";
+  assert.deepEqual(
+    settings.normalizeHiddenAccounts([
+      { steamId64: good, name: "  Main  " },
+      { steamId64: good, name: "duplicate" },
+      { steamId64: "abc", name: "bad id" },
+      { steamId64: 76561198000000002, name: "number" },
+      "123",
+      "",
+    ]),
+    [{ steamId64: good, name: "Main", avatarUrl: null }],
+  );
+  assert.deepEqual(settings.normalizeHiddenAccounts("not a list"), []);
+});
+
+test("a bare SteamID saved before names existed is kept with an empty name", () => {
+  const good = "76561198000000001";
+  assert.deepEqual(settings.normalizeSettings({ hiddenSteamIds: [good, "bad"] }).hiddenSteamIds, [{ steamId64: good, name: "", avatarUrl: null }]);
+  const pic = "https://avatars.akamai.steamstatic.com/a_full.jpg";
+  assert.deepEqual(settings.normalizeSettings({ hiddenSteamIds: [{ steamId64: good, name: "x", avatarUrl: pic }] }).hiddenSteamIds, [{ steamId64: good, name: "x", avatarUrl: pic }]);
+  assert.equal(settings.normalizeSettings({ hiddenSteamIds: [{ steamId64: good, avatarUrl: "http://evil.example/a.jpg" }] }).hiddenSteamIds[0].avatarUrl, null);
+  assert.deepEqual(settings.normalizeHiddenAccounts([{ steamId64: good, name: "x".repeat(200) }])[0].name.length, 80);
+});
 
 test("defaults are off", () => {
   assert.deepEqual(settings.normalizeSettings(null), {
@@ -72,8 +104,9 @@ test("save merges a partial change and persists it", () => {
       notifyCooldownEnd: true,
       notifyCheckFailed: true,
       autoLaunchOptions: false,
-      launchOptionsText: "",
-      ...APPEARANCE_DEFAULTS,
+    launchOptionsText: "",
+    streamproof: false,
+    ...APPEARANCE_DEFAULTS,
     });
     assert.deepEqual(settings.loadSettings(file), saved);
   } finally {

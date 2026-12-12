@@ -18,27 +18,6 @@ function isSteamAvatarUrl(value) {
   }
 }
 
-// Accepts a 17-digit SteamID64, or a steamcommunity.com /profiles/<id> link
-// (with or without scheme or trailing path). Vanity /id/ links return null.
-function parseSteamIdInput(input) {
-  const text = String(input ?? "").trim();
-  if (/^\d{17}$/.test(text)) {
-    return text;
-  }
-  let url;
-  try {
-    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
-  } catch {
-    return null;
-  }
-  const host = url.hostname.toLowerCase().replace(/^www\./, "");
-  if (host !== "steamcommunity.com") {
-    return null;
-  }
-  const match = url.pathname.match(/^\/profiles\/(\d{17})(?:\/|$)/);
-  return match ? match[1] : null;
-}
-
 function decodeEntities(text) {
   return text
     .replace(/&lt;/g, "<")
@@ -78,9 +57,42 @@ async function fetchProfileSummary(steamId64, fetchImpl = fetch) {
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) {
-    throw new Error(`Steam profile returned HTTP ${response.status}`);
+    const error = new Error(`Steam profile returned HTTP ${response.status}`);
+    // Retry-After in seconds, when Steam sends it. Used by the caller to wait as Steam asks.
+    const retryAfter = Number(response.headers.get("retry-after"));
+    if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfterMs = retryAfter * 1000;
+    throw error;
   }
   return parseProfileXml(await response.text());
 }
 
-module.exports = { parseSteamIdInput, parseProfileXml, fetchProfileSummary };
+// Steam's Web API accepts up to 100 SteamIDs per GetPlayerSummaries call.
+const SUMMARY_BATCH_SIZE = 100;
+
+// Reads persona names and avatars for many accounts through the official Web API, which has a
+// separate and much higher limit than the public profile pages. Returns a Map from SteamID64 to
+// { profileName, avatarUrl }. Throws on HTTP errors. The key is never put in an error message.
+async function fetchSummariesViaWebApi(steamIds, apiKey, fetchImpl = fetch) {
+  const found = new Map();
+  for (let start = 0; start < steamIds.length; start += SUMMARY_BATCH_SIZE) {
+    const batch = steamIds.slice(start, start + SUMMARY_BATCH_SIZE);
+    const url =
+      "https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/" +
+      `?key=${encodeURIComponent(apiKey)}&steamids=${batch.join(",")}`;
+    const response = await fetchImpl(url, {
+      headers: { "User-Agent": USER_AGENT },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`Steam Web API returned HTTP ${response.status}`);
+    const data = await response.json();
+    const players = (data && data.response && Array.isArray(data.response.players) && data.response.players) || [];
+    for (const player of players) {
+      const name = typeof player.personaname === "string" && player.personaname ? player.personaname : null;
+      const avatar = typeof player.avatarfull === "string" && isSteamAvatarUrl(player.avatarfull) ? player.avatarfull : null;
+      found.set(String(player.steamid), { profileName: name, avatarUrl: avatar });
+    }
+  }
+  return found;
+}
+
+module.exports = { parseProfileXml, fetchProfileSummary, fetchSummariesViaWebApi };

@@ -54,12 +54,24 @@ export interface CooldownProgress {
   // The step in progress, e.g. "gingerbottom: applying the saved login".
   phase: string | null;
   // Most recent step results, oldest first.
-  log: string[];
+  log: CooldownLogEntry[];
+}
+
+export interface CooldownLogEntry {
+  // Time of the step in epoch ms. The dashboard formats it in the chosen clock format.
+  at: number;
+  text: string;
+  // Expiry shown after the text, in epoch ms, or null.
+  until: number | null;
 }
 
 export interface VaultStatus {
   exists: boolean;
   unlocked: boolean;
+  // True after a recovery-code unlock, until the user sets a new master password.
+  resetRequired?: boolean;
+  // True when a Windows Hello unlock is set up for this vault.
+  helloEnabled?: boolean;
 }
 
 export interface LoginStart {
@@ -130,12 +142,23 @@ export interface AppSettings {
   notifyCheckFailed: boolean;
   autoLaunchOptions: boolean;
   launchOptionsText: string;
+  // Hides Nyx windows from screen capture and screen sharing.
+  streamproof: boolean;
   // Interface size multiplier, 0.8 to 1.5 in steps of 0.05.
   uiScale: number;
   // Accent color as #rrggbb.
   accentColor: string;
   // Window background color as #rrggbb. The top glow is derived from it.
   backgroundColor: string;
+  // Accounts hidden from sync from Steam. The name is kept so Settings can show it.
+  hiddenSteamIds: HiddenAccount[];
+}
+
+export interface HiddenAccount {
+  steamId64: string;
+  name: string;
+  // Steam picture URL at the time the account was hidden. Null when it had none.
+  avatarUrl: string | null;
 }
 
 export interface UpdateStatus {
@@ -191,6 +214,38 @@ export interface Cs2Changes {
   bindings?: Record<string, string>;
 }
 
+// Editable fields of the Steam profile (Personalize). Empty strings when Steam has none.
+export interface ProfileFields {
+  personaName: string;
+  realName: string;
+  summary: string;
+}
+
+// A profile picture picked for upload. dataUrl is a PNG, JPG, or GIF data: URL.
+export interface ProfileAvatar {
+  name: string;
+  dataUrl: string;
+}
+
+export interface ProfileInput extends ProfileFields {
+  avatarDataUrl: string | null;
+}
+
+// Nickname, optional summary, and picture for several accounts at once (the Personalization card).
+// Real name is always kept. The summary is changed only when given as a string.
+export interface ProfileBatchInput {
+  personaName: string;
+  summary?: string;
+  avatarDataUrl: string | null;
+}
+
+export interface ProfileApplyResult {
+  id: string;
+  name: string;
+  ok: boolean;
+  message: string;
+}
+
 export interface DataFolderInfo {
   dir: string;
   isDefault: boolean;
@@ -202,20 +257,32 @@ export interface SahApi {
   moveDataFolder(dir: string): Promise<void>;
   openDataFolder(): Promise<void>;
   listAccounts(): Promise<Account[]>;
-  addAccount(input: { steamId64: string }): Promise<Account[]>;
   importRemembered(): Promise<Account[]>;
   removeAccount(id: string): Promise<Account[]>;
-  setManual(id: string, expiresAtIso: string): Promise<Account[]>;
+  hideAccount(id: string): Promise<Account[]>;
+  unhideAccount(steamId64: string): Promise<AppSettings>;
+  fillHiddenPictures(): Promise<AppSettings>;
   setNotes(id: string, text: string): Promise<Account[]>;
   setCompetitive(id: string, unlocked: boolean): Promise<Account[]>;
   clearCooldown(id: string): Promise<Account[]>;
   refreshCooldown(id: string): Promise<Account[]>;
   refreshAllCooldowns(): Promise<Account[]>;
   signIn(steamId64: string): Promise<{ message: string }>;
+  getProfile(id: string): Promise<ProfileFields>;
+  pickProfileAvatar(): Promise<ProfileAvatar | null>;
+  saveProfile(id: string, input: ProfileInput): Promise<{ message: string }>;
+  clearNameHistory(id: string): Promise<{ message: string }>;
+  applyProfile(ids: string[], input: ProfileBatchInput): Promise<ProfileApplyResult[]>;
   vaultStatus(): Promise<VaultStatus>;
   vaultSetup(password: string): Promise<{ recoveryCode: string; status: VaultStatus }>;
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultUnlockRecovery(code: string): Promise<VaultStatus>;
+  vaultResetPassword(password: string): Promise<{ recoveryCode: string; status: VaultStatus }>;
+  vaultUnlockHello(): Promise<VaultStatus>;
+  vaultHelloSetup(password: string): Promise<VaultStatus>;
+  vaultHelloAvailable(): Promise<boolean>;
+  vaultHelloEnable(): Promise<VaultStatus>;
+  vaultHelloDisable(): Promise<VaultStatus>;
   vaultLock(): Promise<VaultStatus>;
   clipboardWrite(text: string): Promise<void>;
   clipboardRead(): Promise<string>;
@@ -249,7 +316,6 @@ export interface SahApi {
   cs2SetLaunchOptions(id: string, value: string): Promise<{ queued: boolean; value: string }>;
   cs2CancelLaunchOptions(id: string): Promise<{ ok: boolean }>;
   cs2Open(id: string, tab?: Cs2TabId): Promise<void>;
-  cs2Close(): Promise<void>;
   onCs2Select(callback: (id: string) => void): () => void;
   onCs2Tab(callback: (tab: Cs2TabId) => void): () => void;
   getSettings(): Promise<AppSettings>;
@@ -257,6 +323,9 @@ export interface SahApi {
   getMailSettings(): Promise<SavedMail | null>;
   saveMailSettings(input: { email: string; mail: MailSettings }): Promise<{ ok: true }>;
   clearMailSettings(): Promise<{ ok: true }>;
+  getSteamKeyStatus(): Promise<{ saved: boolean } | null>;
+  saveSteamKey(key: string): Promise<{ saved: true }>;
+  clearSteamKey(): Promise<{ saved: false }>;
   getGuardCode(): Promise<{ code: string | null; note: string }>;
   getRecentGuardCodes(): Promise<{ codes: MailGuardCode[]; checkedAt: number }>;
   getAccountPassword(id: string): Promise<{ password: string }>;
@@ -274,6 +343,11 @@ export interface SahApi {
   revealWindow(): Promise<void>;
   setMainBoxed(boxed: boolean): Promise<void>;
   moveWindowGroup(dx: number, dy: number): Promise<void>;
+  // Maximizes or restores the dashboard window. Resolves to the new state.
+  toggleMaximize(): Promise<boolean>;
+  onMaximizeChange(callback: (maximized: boolean) => void): () => void;
+  // Switches the dashboard window in or out of fullscreen (F11). Resolves to the new state.
+  toggleFullscreen(): Promise<boolean>;
 }
 
 declare global {

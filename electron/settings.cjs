@@ -20,12 +20,33 @@ const DEFAULTS = Object.freeze({
   launchOptionsText: "",
   // Interface size multiplier (1 = default).
   uiScale: 1,
+  // When on, Nyx windows are excluded from screen capture and screen sharing (Windows content protection).
+  streamproof: false,
   // Accent and window background colors as #rrggbb.
   accentColor: "#a78bfa",
   backgroundColor: "#0b0d13",
   // Last dashboard position and size as { x, y, width, height }, or null. Written by the main process only.
   windowBounds: null,
+  // Accounts the user hid, as { steamId64, name }. Sync from Steam skips them. Written by the main process only.
+  hiddenSteamIds: [],
 });
+
+// Keeps hidden accounts with a valid 17-digit SteamID64, one entry per account, in the order saved.
+// A bare SteamID64 string (saved before names were kept) gets an empty name and no picture.
+// The picture is kept only when it is an https link, so the renderer never loads anything else.
+function normalizeHiddenAccounts(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Map();
+  for (const item of value) {
+    const steamId64 = typeof item === "string" ? item : item && item.steamId64;
+    if (typeof steamId64 !== "string" || !/^\d{17}$/.test(steamId64) || seen.has(steamId64)) continue;
+    const name = item && typeof item.name === "string" ? item.name.trim().slice(0, 80) : "";
+    const avatar = item && typeof item.avatarUrl === "string" ? item.avatarUrl : "";
+    const avatarUrl = avatar.startsWith("https://") && avatar.length <= 300 ? avatar : null;
+    seen.set(steamId64, { steamId64, name, avatarUrl });
+  }
+  return [...seen.values()];
+}
 
 // Keeps a saved window rectangle as whole pixels, or returns null when it is not usable.
 function normalizeBounds(value) {
@@ -56,6 +77,8 @@ function normalizeSettings(input) {
         if (typeof input[key] === "string" && ACCENT_PATTERN.test(input[key])) settings[key] = input[key].toLowerCase();
       } else if (key === "windowBounds") {
         settings[key] = normalizeBounds(input[key]);
+      } else if (key === "hiddenSteamIds") {
+        settings[key] = normalizeHiddenAccounts(input[key]);
       } else if (typeof input[key] === "boolean") {
         settings[key] = input[key];
       }
@@ -93,6 +116,7 @@ module.exports = {
   isLaunchOptionsText,
   normalizeUiScale,
   normalizeSettings,
+  normalizeHiddenAccounts,
   loadSettings,
   saveSettings,
 };

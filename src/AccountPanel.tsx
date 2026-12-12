@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { Account, LoginStart } from "./types";
 import { displayStatus } from "./status";
-import { Avatar, DetailStatus, errorText, guardNotice, signInBlock } from "./shared";
-import { Icon, type IconName } from "./Icon";
+import { Avatar, DetailStatus, errorText, guardNotice, Section, signInBlock } from "./shared";
+import { Icon, RestrictedIcon } from "./Icon";
 import { copyToClipboard } from "./clipboard";
+import { PersonalizeSection } from "./PersonalizeSection";
 
 const COMPETITIVE_OPTIONS: { label: string; value: boolean }[] = [
   { label: "Unlocked", value: true },
@@ -89,19 +90,6 @@ export function AccountDrawer({
   );
 }
 
-// A titled group of related controls in the panel.
-function Section({ icon, title, children }: { icon: IconName; title: string; children: ReactNode }) {
-  return (
-    <section className="sec">
-      <div className="sec-head">
-        <Icon name={icon} size={14} />
-        <span>{title}</span>
-      </div>
-      {children}
-    </section>
-  );
-}
-
 function AccountPanel({
   account,
   now,
@@ -117,6 +105,7 @@ function AccountPanel({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmingHide, setConfirmingHide] = useState(false);
   // Login fields. Name and password are edited with the pencil buttons. Accounts without a
   // saved login start with both open. The password is cleared after use.
   const [loginName, setLoginName] = useState(account.steam?.accountName || account.loginName || "");
@@ -288,6 +277,14 @@ function AccountPanel({
     }
   }
 
+  // Removes the account and keeps sync from Steam from adding it back. Settings can show it again.
+  async function hide() {
+    if (await run(() => window.sah.hideAccount(account.id))) {
+      setConfirmingHide(false);
+      onRemoved();
+    }
+  }
+
   const status = displayStatus(account, now);
   // The Steam login name: from Steam's list when it has the account, else the name saved in the vault.
   const steamName = account.steam?.accountName || account.loginName || null;
@@ -337,7 +334,7 @@ function AccountPanel({
 
       <div className={`cooldown-box ${status.kind}`}>
         <span className="cooldown-label">
-          <Icon name="clock" size={12} />
+          <RestrictedIcon size={12} />
           Cooldown
         </span>
         <DetailStatus status={status} />
@@ -470,6 +467,8 @@ function AccountPanel({
         </p>
       </Section>
 
+      <PersonalizeSection account={account} onNotice={onNotice} />
+
       <Section icon="key" title="Competitive">
         <p className="muted small">
           {account.competitiveMatch && account.competitiveUnlocked
@@ -508,18 +507,39 @@ function AccountPanel({
       </Section>
 
       <div className="panel-footer">
-        <button className="ghost" disabled={busy || !account.loginSaved} onClick={refreshOne} title={account.loginSaved ? undefined : "Save a login first"}>
-          <Icon name="refresh" />
-          Check now
-        </button>
-        <button className="ghost" disabled={busy} onClick={() => run(() => window.sah.clearCooldown(account.id))}>
-          <Icon name="rotateCcw" />
-          Clear cooldown
-        </button>
-        <button className="danger" disabled={busy} onClick={remove}>
-          <Icon name="trash" />
-          Remove
-        </button>
+        {confirmingHide ? (
+          <>
+            <span className="small">
+              Hide this account? Nyx removes it and its saved login. Sync from Steam will skip it until you add it again.
+            </span>
+            <button className="danger" disabled={busy} onClick={hide}>
+              <Icon name="x" />
+              Hide account
+            </button>
+            <button className="ghost" disabled={busy} onClick={() => setConfirmingHide(false)}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <>
+            <button className="ghost" disabled={busy || !account.loginSaved} onClick={refreshOne} title={account.loginSaved ? undefined : "Save a login first"}>
+              <Icon name="refresh" />
+              Check now
+            </button>
+            <button className="ghost" disabled={busy} onClick={() => run(() => window.sah.clearCooldown(account.id))}>
+              <Icon name="rotateCcw" />
+              Clear cooldown
+            </button>
+            <button className="ghost" disabled={busy} onClick={() => setConfirmingHide(true)} title="Remove from Nyx and keep sync from adding it back">
+              <Icon name="x" />
+              Hide
+            </button>
+            <button className="danger" disabled={busy} onClick={remove}>
+              <Icon name="trash" />
+              Remove
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
